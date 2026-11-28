@@ -89,4 +89,46 @@ public class SkGfxHookTest
     assertFalse(SkGfxPipeline.isMinimized(1, 1));
     assertFalse(SkGfxPipeline.isMinimized(1920, 1080));
   }
+
+  /** The matrix glFrustum builds, column-major. */
+  private static java.nio.FloatBuffer perspective (double l, double r, double b, double t, double n, double f)
+  {
+    float[] m = new float[16];
+    m[0] = (float) (2 * n / (r - l));
+    m[5] = (float) (2 * n / (t - b));
+    m[8] = (float) ((r + l) / (r - l));
+    m[9] = (float) ((t + b) / (t - b));
+    m[10] = (float) (-(f + n) / (f - n));
+    m[11] = -1f;
+    m[14] = (float) (-2 * f * n / (f - n));
+    return java.nio.FloatBuffer.wrap(m);
+  }
+
+  @Test
+  public void aPerspectiveMatrixGivesItsFrustumBack ()
+  {
+    double[] want = {-1.0264, 1.0264, -0.5774, 0.5774, 1.0, 300.0};
+    double[] got = SkGfxHook.frustumOf(perspective(want[0], want[1], want[2], want[3], want[4], want[5]));
+    assertNotNull(got);
+    for (int i = 0; i < 6; i++) assertEquals(want[i], got[i], Math.abs(want[i]) * 1e-3 + 1e-4, "component " + i);
+    // Off-centre (an asymmetric frustum) as well.
+    double[] off = {-0.8, 1.2, -0.4, 0.6, 2.0, 80.0};
+    got = SkGfxHook.frustumOf(perspective(off[0], off[1], off[2], off[3], off[4], off[5]));
+    assertNotNull(got);
+    for (int i = 0; i < 6; i++) assertEquals(off[i], got[i], Math.abs(off[i]) * 1e-3 + 1e-4, "off-centre " + i);
+  }
+
+  @Test
+  public void aMatrixThatIsNotAPerspectiveProjectionGivesNoFrustum ()
+  {
+    float[] identity = new float[16];
+    identity[0] = identity[5] = identity[10] = identity[15] = 1f;
+    assertNull(SkGfxHook.frustumOf(java.nio.FloatBuffer.wrap(identity)));
+    float[] ortho = identity.clone();
+    ortho[0] = 0.002f;
+    ortho[5] = 0.002f;
+    ortho[10] = -0.002f;
+    assertNull(SkGfxHook.frustumOf(java.nio.FloatBuffer.wrap(ortho)), "orthographic has m15 = 1");
+    assertNull(SkGfxHook.frustumOf(java.nio.FloatBuffer.wrap(new float[4])), "too short");
+  }
 }

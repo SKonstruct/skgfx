@@ -16,7 +16,7 @@ import static org.lwjgl.opengl.GL30.*;
  * {@code -XstartOnFirstThread}). A synthetic 3D scene (a ground plane seen from 45 degrees, a few boxes, a bright
  * emissive tile) is drawn with a {@code glFrustum} projection into an offscreen target with a depth texture, like the
  * game's; the chain runs over it and the picture before and after is written as PNG. Prints the cost per frame:
- * {@code java [-XstartOnFirstThread] -cp target/classes:target/test-classes:<lwjgl jars and natives> com.sirdank.skgfx.SkGfxFxHarness [width height [outDir [preset]]]}
+ * {@code java [-XstartOnFirstThread] -cp target/classes:target/test-classes:<lwjgl jars and natives> com.sirdank.skgfx.SkGfxFxHarness [width height [outDir]]}
  */
 public final class SkGfxFxHarness
 {
@@ -129,20 +129,18 @@ public final class SkGfxFxHarness
     }
     save(outDir + "/fx-before.png", w, h);
 
-    String preset = args.length > 3 ? args[3] : "balanced";
     SkGfxFxSettings settings;
     try (java.io.InputStream in = SkGfxFxSettings.class.getResourceAsStream(SkGfxFxSettings.RESOURCE)) {
-      settings = SkGfxFxSettings.load(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8), preset, id -> null);
+      settings = SkGfxFxSettings.load(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8), id -> null);
     } catch (java.io.IOException e) {
       throw new IllegalStateException(e);
     }
-    System.out.println("preset " + preset);
     SkGfxFx fx = new SkGfxFx(settings);
     fx.apply(fbo, color, depth, w, h, frustum);
     int error = glGetError();
     if (error != GL_NO_ERROR) System.out.println("GL error 0x" + Integer.toHexString(error) + " after apply");
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-    save(outDir + "/fx-after-" + preset + ".png", w, h);
+    save(outDir + "/fx-after.png", w, h);
 
     for (int i = 0; i < 10; i++) fx.apply(fbo, color, depth, w, h, frustum);
     glFinish();

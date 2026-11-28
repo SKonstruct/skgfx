@@ -48,9 +48,10 @@ Add the agent and the properties you want to the game's JVM arguments:
 
 ### Settings schema
 
-The post-processing options and presets are described in `desktop/src/main/resources/skgfx-settings.json`: each option's
-type, range, default, label and description, and each preset's values. The launchers build their settings screens from
-it, so a new option needs no launcher release. Every release publishes it next to the jar as `skgfx-settings.json`.
+The post-processing options are described in `desktop/src/main/resources/skgfx-settings.json`: each option's type, range,
+default, label and description. The defaults are the look the `skgfx.fx` switch gives. The launchers can build settings
+screens from it, so a new option needs no launcher release. Every release publishes it next to the jar as
+`skgfx-settings.json`.
 
 ### Properties
 
@@ -61,15 +62,14 @@ With no properties set the agent does nothing visible except the FPS counter.
 | `skgfx.scale` | 0.25 to 4.0, default 1 | Render scale. Above 1 supersamples, below 1 renders smaller and upscales. |
 | `skgfx.sharpen` | 0 to 1, default 0 | Contrast-adaptive sharpening strength (0 is a plain bilinear fetch). |
 | `skgfx.hudsplit` | `true`/`false` | Draw the HUD in its own transparent layer at full resolution and composite it over the (scaled) scene. |
-| `skgfx.counter` | `false` to disable | FPS counter in the window's top left corner; on by default. |
+| `skgfx.counter` | `false` to disable | FPS counter at the top middle of the window; on by default. |
 | `skgfx.fg` | `true`/`false` | Frame generation (experimental): shows a generated frame between real frames, made by following per-pixel motion (optical flow) and, without it, the camera's motion or a plain blend. Implies `skgfx.hudsplit` and `skgfx.stats`. |
 | `skgfx.fg.flow` | `true` (default)/`false` | Optical flow for generated frames (fragment shaders, GL 2.1). `false` keeps camera reprojection only. Turns itself off for the session if the GPU or driver rejects it. |
 | `skgfx.fg.multiplier` | 1.1 to 6.0 | Fixed mode: frames shown per real frame. When unset, frame generation is adaptive. |
 | `skgfx.fg.target` | fps, default 0 | Adaptive mode: the frame rate to reach; 0 means the screen's refresh rate. |
 | `skgfx.fg.swapinterval0` | `true` (default)/`false` | Whether frame generation forces `glfwSwapInterval(0)`. |
-| `skgfx.preset` | `off` (default), `light`, `balanced`, `ultra` | Post-processing of the 3D scene (experimental): ambient occlusion, bloom, colour grading and vignette from the scene's depth, drawn before the HUD so the HUD is never touched. `light` is bloom and grading only, `balanced` is the recommended look, `ultra` is stronger and smoother. Reads the projection from the game's own `glFrustum` call, so it needs no game classes. Implies `skgfx.hudsplit`. |
-| `skgfx.fx` | `true`/`false` | Shorthand for `skgfx.preset=balanced`. |
-| `skgfx.fx.<option>` | per option | Overrides one option of the preset: `ao` (0 to 2), `aoRadius` (world units), `aoQuality` (0 to 2), `bloom` (0 to 3), `bloomThreshold`, `saturation`, `contrast`, `vignette` (0 to 1). Values are clamped to their range. |
+| `skgfx.fx` | `true`/`false` | Post-processing of the 3D scene (experimental): ambient occlusion, bloom, colour grading and vignette from the scene's depth, drawn before the HUD so the HUD is never touched. Reads the projection the game itself sets, so it needs no game classes. Implies `skgfx.hudsplit`. |
+| `skgfx.fx.<option>` | per option | Overrides one option's default: `ao` (0 to 2), `aoRadius` (world units), `aoQuality` (0 to 2), `bloom` (0 to 3), `bloomThreshold`, `saturation`, `contrast`, `vignette` (0 to 1). Values are clamped to their range. |
 | `skgfx.stats` | `true`/`false` | Log real fps and swap-to-swap spacing every few seconds. |
 | `skgfx.debugTint` | `true`/`false` | Corner marker, for testing. |
 | `skgfx.gpuTime` | `true`/`false` | Test aid: measure the GPU time of the agent's passes (stalls the pipeline). |

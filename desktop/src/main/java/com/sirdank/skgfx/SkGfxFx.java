@@ -75,7 +75,8 @@ final class SkGfxFx
   private int width, height;
   private Target copy, aoA, aoB, brightT, bloomA, bloomB;
   private int aoProgram, blurProgram, brightProgram, finalProgram;
-  private boolean logged;
+  private int logged;
+  private double[] lastFrustum;
 
   /**
    * Runs the chain over the scene colour in {@code framebuffer} (single-sample, {@code w x h}), reading
@@ -85,8 +86,9 @@ final class SkGfxFx
   void apply (int framebuffer, int colorTexture, int depthTexture, int w, int h, double[] frustum)
   {
     if (frustum == null || depthTexture == 0) return;
-    if (!logged) {
-      logged = true;
+    if (logged < 6 && (lastFrustum == null || !java.util.Arrays.equals(lastFrustum, frustum))) {
+      logged++;
+      lastFrustum = frustum.clone();
       System.err.printf("[skgfx] fx: frustum l=%.3f r=%.3f b=%.3f t=%.3f near=%.3f far=%.1f%n", frustum[0], frustum[1],
         frustum[2], frustum[3], frustum[4], frustum[5]);
     }

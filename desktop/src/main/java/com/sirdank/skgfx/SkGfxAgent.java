@@ -272,6 +272,10 @@ public final class SkGfxAgent
       // Post-processing needs the world pass's projection: the game's own glFrustum call says what it is.
       if (name.equals("glMatrixMode") && desc.equals("(I)V")) return "matrixMode";
       if (name.equals("glFrustum") && desc.equals("(DDDDDD)V")) return "frustum";
+      // Most engines set the projection as a matrix of their own instead.
+      if (name.equals("glLoadMatrixf") && desc.equals("(Ljava/nio/FloatBuffer;)V")) return "loadMatrixf";
+      if (name.equals("glMultMatrixf") && desc.equals("(Ljava/nio/FloatBuffer;)V")) return "multMatrixf";
+      if (name.equals("glLoadIdentity") && desc.equals("()V")) return "loadIdentity";
     }
     if (hudSplit && owner.equals(GL11)) {
       if (name.equals("glOrtho") && desc.equals("(DDDDDD)V")) return "ortho";

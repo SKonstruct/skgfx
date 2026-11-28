@@ -47,6 +47,7 @@ final class SkGfxPipeline
   private int scaledWidth, scaledHeight;
   private int texelUniform, sharpenUniform, blendUniform;
   private boolean hasFrame;
+  private boolean minimizedLogged;
   /** Previous resolved frame (single-sample), for frame generation. */
   private int historyTexture, historyFramebuffer;
   private boolean historyValid;
@@ -340,7 +341,14 @@ final class SkGfxPipeline
   {
     GLFW.glfwGetFramebufferSize(window, widthBuf, heightBuf);
     // Minimized (0 x 0): keep the targets for when the window comes back instead of rebuilding them 1 x 1 and again.
-    if (isMinimized(widthBuf.get(0), heightBuf.get(0))) return false;
+    if (isMinimized(widthBuf.get(0), heightBuf.get(0))) {
+      if (!minimizedLogged) {
+        minimizedLogged = true;
+        System.err.println("[skgfx] the window reports a framebuffer of " + widthBuf.get(0) + " x " + heightBuf.get(0)
+          + ": waiting for a real size");
+      }
+      return false;
+    }
     boolean fresh = ensure(window);
     if (fresh) historyValid = false;
     if (fresh || !hasFrame) return false;
@@ -461,6 +469,8 @@ final class SkGfxPipeline
   private SkGfxFx fx;
   private static volatile boolean fxOn = SkGfxHook.FX;
   private boolean fxDone;
+  private long fxNanos;
+  private int fxFrames;
 
   /** Once per real frame, as soon as the 3D scene is resolved and before the HUD is laid over it. */
   private void runFx ()
@@ -471,12 +481,27 @@ final class SkGfxPipeline
       if (fx == null) {
         SkGfxFxSettings settings = SkGfxFxSettings.fromSystem();
         if (settings == null || !settings.anything()) {
-          fxOn = false; // unreadable settings, or a preset that changes nothing: no cost
+          fxOn = false; // unreadable settings, or every effect set to "off": no cost
           return;
         }
         fx = new SkGfxFx(settings);
       }
+      boolean timing = SkGfxHook.gpuTime();
+      long start = 0;
+      if (timing) {
+        glFinish();
+        start = System.nanoTime();
+      }
       fx.apply(framebuffer, colorTexture, depthTexture, scaledWidth, scaledHeight, SkGfxHook.worldFrustum());
+      if (timing) {
+        glFinish();
+        fxNanos += System.nanoTime() - start;
+        if (++fxFrames >= 120) {
+          System.err.printf("[skgfx] post-processing: %.2f ms per frame (measured with a stall)%n", fxNanos / 1e6 / fxFrames);
+          fxNanos = 0;
+          fxFrames = 0;
+        }
+      }
     } catch (Throwable t) {
       System.err.println("[skgfx] post-processing stopped after error: " + t);
       fxOn = false;

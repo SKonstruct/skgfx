@@ -6,7 +6,7 @@ import static org.lwjgl.opengl.GL13.glActiveTexture;
 import static org.lwjgl.opengl.GL20.glUseProgram;
 
 /**
- * The small frame-rate counter in the window's top left corner ("FPS 55/110": the game's frames per second, then what
+ * The small frame-rate counter at the top middle of the window ("FPS 55/110": the game's frames per second, then what
  * is shown with frame generation). Drawn with immediate-mode quads from a 5x7 pixel font, over whatever framebuffer is
  * bound, so it needs no textures, shaders or fonts and works the same with or without the offscreen pipeline.
  */
@@ -59,22 +59,23 @@ final class SkGfxOverlay
   /** Size of one font pixel on screen for a window of this height: bigger windows get a bigger counter. */
   static int cellSize (int windowHeight)
   {
-    return Math.max(2, Math.round(windowHeight / 360f));
+    return Math.max(2, Math.round(windowHeight / 540f));
   }
 
   /**
-   * Draws the text at the top left of a {@code width} x {@code height} framebuffer. Leaves the game's GL state as it
+   * Draws the text at the top middle of a {@code width} x {@code height} framebuffer. Leaves the game's GL state as it
    * was (attributes, matrices, matrix mode and program are saved and restored).
    */
   static void draw (String text, int width, int height, boolean generating)
   {
     if (text == null || text.isEmpty()) return;
     int cell = cellSize(height);
-    int margin = cell * 3;
+    int margin = cell * 2;
     int pad = cell * 2;
     int boxWidth = textWidth(text) * cell + pad * 2;
     int boxHeight = GLYPH_HEIGHT * cell + pad * 2;
     int top = height - margin;
+    int left = (width - boxWidth) / 2;
 
     int savedProgram = glGetInteger(org.lwjgl.opengl.GL20.GL_CURRENT_PROGRAM);
     int savedMatrixMode = glGetInteger(GL_MATRIX_MODE);
@@ -112,16 +113,21 @@ final class SkGfxOverlay
 
       glBegin(GL_QUADS);
       glColor4f(0f, 0f, 0f, 0.55f);
-      quad(margin, top - boxHeight, boxWidth, boxHeight);
-      // Green while frames are being generated, white otherwise.
-      if (generating) glColor4f(0.45f, 1f, 0.55f, 1f);
-      else glColor4f(1f, 1f, 1f, 1f);
-      for (int i = 0; i < text.length(); i++) {
-        String[] rows = glyph(text.charAt(i));
-        int x = margin + pad + i * (GLYPH_WIDTH + 1) * cell;
-        for (int row = 0; row < GLYPH_HEIGHT; row++) {
-          for (int col = 0; col < GLYPH_WIDTH; col++) {
-            if (rows[row].charAt(col) == '1') quad(x + col * cell, top - pad - (row + 1) * cell, cell, cell);
+      quad(left, top - boxHeight, boxWidth, boxHeight);
+      // A dark one-pixel shadow under the glyphs keeps them crisp over any picture; then green while frames are being
+      // generated, white otherwise.
+      for (int pass = 0; pass < 2; pass++) {
+        int shift = pass == 0 ? 1 : 0;
+        if (pass == 0) glColor4f(0f, 0f, 0f, 0.8f);
+        else if (generating) glColor4f(0.45f, 1f, 0.55f, 1f);
+        else glColor4f(1f, 1f, 1f, 1f);
+        for (int i = 0; i < text.length(); i++) {
+          String[] rows = glyph(text.charAt(i));
+          int x = left + pad + i * (GLYPH_WIDTH + 1) * cell + shift;
+          for (int row = 0; row < GLYPH_HEIGHT; row++) {
+            for (int col = 0; col < GLYPH_WIDTH; col++) {
+              if (rows[row].charAt(col) == '1') quad(x + col * cell, top - pad - (row + 1) * cell - shift, cell, cell);
+            }
           }
         }
       }

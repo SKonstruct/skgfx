@@ -16,7 +16,7 @@ public final class SkGfxHook
   static final float SCALE = clamp(floatProp("skgfx.scale", 1f), 0.25f, 4f);
   static final float SHARPEN = clamp(floatProp("skgfx.sharpen", 0f), 0f, 1f);
   static final boolean DEBUG_TINT = Boolean.getBoolean("skgfx.debugTint");
-  /** Post-processing of the 3D scene (occlusion, bloom, grading), asked for with skgfx.preset or skgfx.fx; see {@link SkGfxFx}. Implies the HUD split. */
+  /** Post-processing of the 3D scene (occlusion, bloom, grading), asked for with skgfx.fx; see {@link SkGfxFx}. Implies the HUD split. */
   static final boolean FX = SkGfxFxSettings.requested();
   /** Frame-generation prototype: show a blend of the previous and current frame between real frames. */
   static final boolean FRAME_GEN = Boolean.getBoolean("skgfx.fg");
@@ -29,7 +29,7 @@ public final class SkGfxHook
   private static final int MIN_WORLD_DRAWS = 20;
   /** Log real fps and swap spacing every few seconds (only when asked for with skgfx.stats, or frame generation is on). */
   static final boolean STATS = FRAME_GEN || Boolean.getBoolean("skgfx.stats");
-  /** The fps counter in the window's top left corner; on unless {@code -Dskgfx.counter=false}. */
+  /** The fps counter at the top middle of the window; on unless {@code -Dskgfx.counter=false}. */
   static final boolean COUNTER = !"false".equalsIgnoreCase(System.getProperty("skgfx.counter"));
 
   /** Whether the offscreen pipeline is wanted at all; a failure turns this off for the rest of the run. */
@@ -93,6 +93,11 @@ public final class SkGfxHook
   /** Test aid: {@code -Dskgfx.gpuTime=true} measures the GPU time of our passes (stalls the pipeline; for measuring only). */
   private static final boolean GPU_TIME = Boolean.getBoolean("skgfx.gpuTime");
 
+  static boolean gpuTime ()
+  {
+    return GPU_TIME;
+  }
+
   private static void timed (SkGfxPacer p, int index, Runnable pass)
   {
     if (!GPU_TIME) {
@@ -109,6 +114,11 @@ public final class SkGfxHook
   public static void swapBuffers (long window)
   {
     if (SkGfxTrace.ENABLED) SkGfxTrace.onSwap();
+    if (!firstSwapLogged) {
+      firstSwapLogged = true;
+      System.err.println("[skgfx] first frame: offscreen pipeline " + (active ? "on" : "off") + ", post-processing "
+        + (FX ? "on" : "off") + ", frame generation " + (FRAME_GEN ? "on" : "off"));
+    }
     checkContext(window);
     SkGfxPacer p = pacer;
     boolean mayGenerate = p != null && p.beginFrame(window);
@@ -203,6 +213,7 @@ public final class SkGfxHook
     }
   }
 
+  private static boolean firstSwapLogged;
   private static long lastWindow;
 
   /**
@@ -382,6 +393,7 @@ public final class SkGfxHook
 
   public static void loadIdentity ()
   {
+    if (projectionMode) projectionIdentity = true;
     if (cameraOn) {
       try { CAMERA.loadIdentity(); } catch (Throwable t) { cameraFailed(t); }
     }
@@ -430,6 +442,7 @@ public final class SkGfxHook
 
   public static void loadMatrixf (java.nio.FloatBuffer m)
   {
+    if (projectionMode) projectionLoaded(m);
     if (cameraOn) {
       try { CAMERA.load(m); } catch (Throwable t) { cameraFailed(t); }
     }
@@ -438,6 +451,9 @@ public final class SkGfxHook
 
   public static void multMatrixf (java.nio.FloatBuffer m)
   {
+    // A projection multiplied onto the identity is that projection.
+    if (projectionMode && projectionIdentity) projectionLoaded(m);
+    else if (projectionMode) projectionIdentity = false;
     if (cameraOn) {
       try { CAMERA.multiply(m); } catch (Throwable t) { cameraFailed(t); }
     }
@@ -449,7 +465,10 @@ public final class SkGfxHook
     if (cameraOn) {
       try { CAMERA.perspective(l, r, b, t, n, f); } catch (Throwable e) { cameraFailed(e); }
     }
-    if (projectionMode && SkGfxCamera.validFrustum(l, r, b, t, n, f)) frustumNow = new double[] {l, r, b, t, n, f};
+    if (projectionMode && SkGfxCamera.validFrustum(l, r, b, t, n, f)) {
+      frustumNow = new double[] {l, r, b, t, n, f};
+      projectionIdentity = false;
+    }
     GL11.glFrustum(l, r, b, t, n, f);
   }
 
@@ -518,8 +537,33 @@ public final class SkGfxHook
   }
 
   // ---- post-processing: the projection the 3D world was drawn with (read from the game's own glFrustum calls).
-  private static boolean projectionMode;
+  private static boolean projectionMode, projectionIdentity;
   private static double[] frustumNow, worldFrustum;
+
+  /** The game set the projection matrix directly (most engines do): read the frustum out of it, if it is a perspective one. */
+  private static void projectionLoaded (java.nio.FloatBuffer m)
+  {
+    projectionIdentity = false;
+    double[] f = frustumOf(m);
+    if (f != null) frustumNow = f;
+  }
+
+  /**
+   * The {@code l, r, b, t, near, far} of the perspective projection in a column-major matrix (what {@code glFrustum}
+   * builds), or null when the matrix is anything else (an orthographic or identity matrix, a mirrored one).
+   */
+  static double[] frustumOf (java.nio.FloatBuffer m)
+  {
+    int p = m.position();
+    if (m.remaining() < 16) return null;
+    double m0 = m.get(p), m5 = m.get(p + 5), m8 = m.get(p + 8), m9 = m.get(p + 9), m10 = m.get(p + 10);
+    double m11 = m.get(p + 11), m14 = m.get(p + 14), m15 = m.get(p + 15);
+    if (m11 != -1.0 || m15 != 0.0 || !(m0 > 0) || !(m5 > 0)) return null;
+    double near = m14 / (m10 - 1.0), far = m14 / (m10 + 1.0);
+    if (!(near > 0) || !(far > near) || !Double.isFinite(far)) return null;
+    double[] frustum = {near * (m8 - 1.0) / m0, near * (m8 + 1.0) / m0, near * (m9 - 1.0) / m5, near * (m9 + 1.0) / m5, near, far};
+    return SkGfxCamera.validFrustum(frustum[0], frustum[1], frustum[2], frustum[3], near, far) ? frustum : null;
+  }
 
   /** The frustum {@code l, r, b, t, near, far} of the last perspective projection a depth-tested draw used, or null. */
   static double[] worldFrustum ()
