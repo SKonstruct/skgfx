@@ -16,13 +16,15 @@ public final class SkGfxHook
   static final float SCALE = clamp(floatProp("skgfx.scale", 1f), 0.25f, 4f);
   static final float SHARPEN = clamp(floatProp("skgfx.sharpen", 0f), 0f, 1f);
   static final boolean DEBUG_TINT = Boolean.getBoolean("skgfx.debugTint");
+  /** Post-processing of the 3D scene (occlusion, bloom, grading), asked for with skgfx.preset or skgfx.fx; see {@link SkGfxFx}. Implies the HUD split. */
+  static final boolean FX = SkGfxFxSettings.requested();
   /** Frame-generation prototype: show a blend of the previous and current frame between real frames. */
   static final boolean FRAME_GEN = Boolean.getBoolean("skgfx.fg");
   /**
    * Splits the game's HUD from its 3D scene: the HUD pass is redirected into its own transparent layer at full
    * resolution and composited over the (scaled, possibly generated) scene at present time.
    */
-  static final boolean HUD_SPLIT = FRAME_GEN || Boolean.getBoolean("skgfx.hudsplit");
+  static final boolean HUD_SPLIT = FRAME_GEN || FX || Boolean.getBoolean("skgfx.hudsplit");
   /** Depth-tested draws needed before an orthographic pass counts as the HUD (a 2D background comes first on menus). */
   private static final int MIN_WORLD_DRAWS = 20;
   /** Log real fps and swap spacing every few seconds (only when asked for with skgfx.stats, or frame generation is on). */
@@ -31,7 +33,7 @@ public final class SkGfxHook
   static final boolean COUNTER = !"false".equalsIgnoreCase(System.getProperty("skgfx.counter"));
 
   /** Whether the offscreen pipeline is wanted at all; a failure turns this off for the rest of the run. */
-  private static volatile boolean active = SCALE != 1f || SHARPEN > 0f || DEBUG_TINT || FRAME_GEN || HUD_SPLIT;
+  private static volatile boolean active = SCALE != 1f || SHARPEN > 0f || DEBUG_TINT || FRAME_GEN || FX || HUD_SPLIT;
 
   private static SkGfxPipeline pipeline;
   private static final SkGfxPacer pacer = STATS || COUNTER ? new SkGfxPacer() : null;
@@ -371,6 +373,7 @@ public final class SkGfxHook
 
   public static void matrixMode (int mode)
   {
+    projectionMode = mode == SkGfxCamera.PROJECTION;
     if (cameraOn) {
       try { CAMERA.matrixMode(mode); } catch (Throwable t) { cameraFailed(t); }
     }
@@ -446,6 +449,7 @@ public final class SkGfxHook
     if (cameraOn) {
       try { CAMERA.perspective(l, r, b, t, n, f); } catch (Throwable e) { cameraFailed(e); }
     }
+    if (projectionMode && SkGfxCamera.validFrustum(l, r, b, t, n, f)) frustumNow = new double[] {l, r, b, t, n, f};
     GL11.glFrustum(l, r, b, t, n, f);
   }
 
@@ -507,7 +511,20 @@ public final class SkGfxHook
   /** Called before every game draw call: counts depth-tested draws, i.e. 3D world geometry. */
   public static void beforeDraw ()
   {
-    if (depthTest) worldDraws++;
+    if (depthTest) {
+      worldDraws++;
+      if (frustumNow != null) worldFrustum = frustumNow;
+    }
+  }
+
+  // ---- post-processing: the projection the 3D world was drawn with (read from the game's own glFrustum calls).
+  private static boolean projectionMode;
+  private static double[] frustumNow, worldFrustum;
+
+  /** The frustum {@code l, r, b, t, near, far} of the last perspective projection a depth-tested draw used, or null. */
+  static double[] worldFrustum ()
+  {
+    return worldFrustum;
   }
 
   /**
@@ -517,6 +534,7 @@ public final class SkGfxHook
   public static void ortho (double left, double right, double bottom, double top, double near, double far)
   {
     GL11.glOrtho(left, right, bottom, top, near, far);
+    if (projectionMode) frustumNow = null;
     if (cameraOn) {
       try { CAMERA.orthographic(); } catch (Throwable t) { cameraFailed(t); }
     }
@@ -627,7 +645,7 @@ public final class SkGfxHook
     }
   }
 
-  private static float floatProp (String key, float fallback)
+  static float floatProp (String key, float fallback)
   {
     return (float) SkGfxPacer.finiteOr(System.getProperty(key), fallback);
   }

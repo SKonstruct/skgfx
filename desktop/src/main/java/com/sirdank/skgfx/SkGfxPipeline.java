@@ -115,6 +115,7 @@ final class SkGfxPipeline
     if (framebuffer == 0 || realWidth == 0) return;
     resolve();
     sceneResolvedForUi = true;
+    runFx();
     ensureUi();
     inUi = true;
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer());
@@ -344,6 +345,7 @@ final class SkGfxPipeline
     if (fresh) historyValid = false;
     if (fresh || !hasFrame) return false;
     if (!sceneResolvedForUi) resolve();
+    runFx();
     resolveUi();
     return true;
   }
@@ -453,6 +455,39 @@ final class SkGfxPipeline
   {
     overlayText = text;
     overlayGenerating = generating;
+  }
+
+  /** Post-processing of the scene (see {@link SkGfxFx}); null until first needed, and for good after a failure. */
+  private SkGfxFx fx;
+  private static volatile boolean fxOn = SkGfxHook.FX;
+  private boolean fxDone;
+
+  /** Once per real frame, as soon as the 3D scene is resolved and before the HUD is laid over it. */
+  private void runFx ()
+  {
+    if (!fxOn || fxDone || depthTexture == 0 || !blitAvailable()) return;
+    fxDone = true;
+    try {
+      if (fx == null) {
+        SkGfxFxSettings settings = SkGfxFxSettings.fromSystem();
+        if (settings == null || !settings.anything()) {
+          fxOn = false; // unreadable settings, or a preset that changes nothing: no cost
+          return;
+        }
+        fx = new SkGfxFx(settings);
+      }
+      fx.apply(framebuffer, colorTexture, depthTexture, scaledWidth, scaledHeight, SkGfxHook.worldFrustum());
+    } catch (Throwable t) {
+      System.err.println("[skgfx] post-processing stopped after error: " + t);
+      fxOn = false;
+      try {
+        if (fx != null) fx.release();
+      } catch (Throwable ignored) {
+        // the context may be gone; the objects go with it
+      }
+      fx = null;
+      while (glGetError() != GL_NO_ERROR) { } // not the game's
+    }
   }
 
   /** Optical flow for generated frames; null until first needed, and for good after a failure ({@link #flowOn}). */
@@ -628,6 +663,7 @@ final class SkGfxPipeline
   /** The swap left the window bound; point the game back at the offscreen target for its next frame. */
   void afterSwap ()
   {
+    fxDone = false;
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer());
     hasFrame = true;
   }
@@ -665,7 +701,7 @@ final class SkGfxPipeline
     framebuffer = glGenFramebuffers();
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorTexture, 0);
-    if (SkGfxHook.FRAME_GEN) {
+    if (SkGfxHook.FRAME_GEN || SkGfxHook.FX) {
       attachDepthTexture(savedTexture); // the scene's depth is a texture: the reprojection pass reads it
     } else if (!multisampled) {
       // Without MSAA the game draws here directly and needs depth/stencil; with it, only the resolve target is kept.
@@ -797,6 +833,7 @@ final class SkGfxPipeline
     if (uiProgram != 0) { glDeleteProgram(uiProgram); uiProgram = 0; }
     if (reprojProgram != 0) { glDeleteProgram(reprojProgram); reprojProgram = 0; }
     if (flow != null) { flow.release(); flow = null; }
+    if (fx != null) { fx.release(); fx = null; }
   }
 
   /** What the GL context in use right now has to say about blit support is asked again in a new context. */

@@ -36,6 +36,11 @@ jobs:
           cache: maven
           cache-dependency-path: desktop/pom.xml
 
+      # The reference GLSL compiler: SkGfxShadersTest compiles the post-processing shaders with it when it is there.
+      - name: Install glslang
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y glslang-tools
+
       - name: Build and test
         run: ./mvnw -B verify
 
@@ -77,7 +82,9 @@ jobs:
           [ -s skgfx-agent.jar ] || { echo "no agent jar was downloaded" >&2; exit 1; }
           sha256sum skgfx-agent.jar | tee SHA256SUMS.txt
           # No --clobber: an existing release fails here instead of being replaced.
-          gh release create "$TAG" skgfx-agent.jar SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
+          # The settings schema (options and presets) the launchers build their screens from.
+          cp ../desktop/src/main/resources/skgfx-settings.json .
+          gh release create "$TAG" skgfx-agent.jar SHA256SUMS.txt skgfx-settings.json --repo "$GITHUB_REPOSITORY" \
             --title "skgfx agent $version" --generate-notes --verify-tag
 
   # The C present pass is only compiled here (it needs a gl4es and a GL ES context to run): this catches syntax errors,

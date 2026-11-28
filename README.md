@@ -46,6 +46,12 @@ Add the agent and the properties you want to the game's JVM arguments:
 -javaagent:/path/to/skgfx-agent.jar -Dskgfx.scale=1.5 -Dskgfx.sharpen=0.4
 ```
 
+### Settings schema
+
+The post-processing options and presets are described in `desktop/src/main/resources/skgfx-settings.json`: each option's
+type, range, default, label and description, and each preset's values. The launchers build their settings screens from
+it, so a new option needs no launcher release. Every release publishes it next to the jar as `skgfx-settings.json`.
+
 ### Properties
 
 With no properties set the agent does nothing visible except the FPS counter.
@@ -61,6 +67,9 @@ With no properties set the agent does nothing visible except the FPS counter.
 | `skgfx.fg.multiplier` | 1.1 to 6.0 | Fixed mode: frames shown per real frame. When unset, frame generation is adaptive. |
 | `skgfx.fg.target` | fps, default 0 | Adaptive mode: the frame rate to reach; 0 means the screen's refresh rate. |
 | `skgfx.fg.swapinterval0` | `true` (default)/`false` | Whether frame generation forces `glfwSwapInterval(0)`. |
+| `skgfx.preset` | `off` (default), `light`, `balanced`, `ultra` | Post-processing of the 3D scene (experimental): ambient occlusion, bloom, colour grading and vignette from the scene's depth, drawn before the HUD so the HUD is never touched. `light` is bloom and grading only, `balanced` is the recommended look, `ultra` is stronger and smoother. Reads the projection from the game's own `glFrustum` call, so it needs no game classes. Implies `skgfx.hudsplit`. |
+| `skgfx.fx` | `true`/`false` | Shorthand for `skgfx.preset=balanced`. |
+| `skgfx.fx.<option>` | per option | Overrides one option of the preset: `ao` (0 to 2), `aoRadius` (world units), `aoQuality` (0 to 2), `bloom` (0 to 3), `bloomThreshold`, `saturation`, `contrast`, `vignette` (0 to 1). Values are clamped to their range. |
 | `skgfx.stats` | `true`/`false` | Log real fps and swap-to-swap spacing every few seconds. |
 | `skgfx.debugTint` | `true`/`false` | Corner marker, for testing. |
 | `skgfx.gpuTime` | `true`/`false` | Test aid: measure the GPU time of the agent's passes (stalls the pipeline). |

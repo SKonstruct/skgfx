@@ -268,6 +268,11 @@ public final class SkGfxAgent
     if (owner.equals(GL11) && name.equals("glViewport") && desc.equals("(IIII)V")) return "viewport";
     if (owner.equals(GL11) && name.equals("glScissor") && desc.equals("(IIII)V")) return "scissor";
     if (owner.equals(GL30) && name.equals("glBindFramebuffer") && desc.equals("(II)V")) return "bindFramebuffer";
+    if (SkGfxHook.FX && owner.equals(GL11)) {
+      // Post-processing needs the world pass's projection: the game's own glFrustum call says what it is.
+      if (name.equals("glMatrixMode") && desc.equals("(I)V")) return "matrixMode";
+      if (name.equals("glFrustum") && desc.equals("(DDDDDD)V")) return "frustum";
+    }
     if (hudSplit && owner.equals(GL11)) {
       if (name.equals("glOrtho") && desc.equals("(DDDDDD)V")) return "ortho";
       if (name.equals("glEnable") && desc.equals("(I)V")) return "enable";

@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "options": {
+    "ao": {
+      "type": "float", "min": 0, "max": 2, "default": 0.7,
+      "label": "Ambient occlusion",
+      "description": "Darkens creases and the foot of walls and objects. 0 turns it off."
+    },
+    "aoRadius": {
+      "type": "float", "min": 0.05, "max": 8, "default": 0.9,
+      "label": "Occlusion radius",
+      "description": "How far, in world units, an object shades its surroundings."
+    },
+    "aoQuality": {
+      "type": "int", "min": 0, "max": 2, "default": 1,
+      "label": "Occlusion quality",
+      "description": "0 fast (8 samples), 1 balanced (12), 2 best (20). Costs GPU time."
+    },
+    "bloom": {
+      "type": "float", "min": 0, "max": 3, "default": 0.5,
+      "label": "Bloom",
+      "description": "Glow around bright things. 0 turns it off."
+    },
+    "bloomThreshold": {
+      "type": "float", "min": 0, "max": 1.5, "default": 0.6,
+      "label": "Bloom threshold",
+      "description": "How bright something must be before it glows."
+    },
+    "saturation": {
+      "type": "float", "min": 0, "max": 3, "default": 1.06,
+      "label": "Saturation",
+      "description": "Colour strength. 1 leaves the game's colours as they are."
+    },
+    "contrast": {
+      "type": "float", "min": 0.25, "max": 3, "default": 1.04,
+      "label": "Contrast",
+      "description": "Distance between dark and light. 1 leaves the game as it is."
+    },
+    "vignette": {
+      "type": "float", "min": 0, "max": 1, "default": 0,
+      "label": "Vignette",
+      "description": "Darkens the corners of the screen."
+    }
+  },
+  "presets": {
+    "off": {
+      "label": "Off",
+      "description": "No post-processing: the game looks as it ships.",
+      "values": { "ao": 0, "bloom": 0, "saturation": 1, "contrast": 1, "vignette": 0 }
+    },
+    "light": {
+      "label": "Light",
+      "description": "Bloom and colour grading only. Cheap enough for integrated graphics.",
+      "values": { "ao": 0, "bloom": 0.45, "bloomThreshold": 0.62, "saturation": 1.05, "contrast": 1.03, "vignette": 0 }
+    },
+    "balanced": {
+      "label": "Balanced",
+      "description": "Ambient occlusion, bloom and colour grading. The recommended look.",
+      "values": { "ao": 0.7, "aoRadius": 0.9, "aoQuality": 1, "bloom": 0.5, "bloomThreshold": 0.6, "saturation": 1.06, "contrast": 1.04, "vignette": 0.1 }
+    },
+    "ultra": {
+      "label": "Ultra",
+      "description": "Stronger, smoother occlusion and a fuller bloom. Needs a dedicated GPU.",
+      "values": { "ao": 0.9, "aoRadius": 1.1, "aoQuality": 2, "bloom": 0.65, "bloomThreshold": 0.55, "saturation": 1.08, "contrast": 1.05, "vignette": 0.15 }
+    }
+  }
+}
