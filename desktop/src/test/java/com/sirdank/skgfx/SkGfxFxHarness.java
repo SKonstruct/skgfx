@@ -90,6 +90,24 @@ public final class SkGfxFxHarness
     }
   }
 
+  /** The bound framebuffer's colour as RGBA bytes. */
+  private static byte[] pixels (int w, int h)
+  {
+    ByteBuffer out = BufferUtils.createByteBuffer(w * h * 4);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, out);
+    byte[] all = new byte[out.remaining()];
+    out.get(all);
+    return all;
+  }
+
+  /** The largest difference of any channel between two pictures. */
+  private static int maxDifference (byte[] a, byte[] b)
+  {
+    int worst = 0;
+    for (int i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs((a[i] & 0xff) - (b[i] & 0xff)));
+    return worst;
+  }
+
   public static void main (String[] args)
   {
     int w = args.length > 1 ? Integer.parseInt(args[0]) : 1280;
@@ -128,6 +146,7 @@ public final class SkGfxFxHarness
       frustum = new double[] {-top * aspect, top * aspect, -top, top, 1.0, 300.0};
     }
     save(outDir + "/fx-before.png", w, h);
+    byte[] raw = pixels(w, h);
 
     SkGfxFxSettings settings;
     try (java.io.InputStream in = SkGfxFxSettings.class.getResourceAsStream(SkGfxFxSettings.RESOURCE)) {
@@ -141,16 +160,41 @@ public final class SkGfxFxHarness
     if (error != GL_NO_ERROR) System.out.println("GL error 0x" + Integer.toHexString(error) + " after apply");
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     save(outDir + "/fx-after.png", w, h);
+    byte[] graded = pixels(w, h);
 
-    for (int i = 0; i < 10; i++) fx.apply(fbo, color, depth, w, h, frustum);
+    // The game does not redraw every pixel every frame, so the scene left behind is the next frame's start: after the
+    // present the raw scene must be back, and grading the same frame again must give the same picture (no feedback).
+    fx.restoreRaw(fbo, w, h, true);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    int restoredDiff = maxDifference(raw, pixels(w, h));
+    fx.apply(fbo, color, depth, w, h, frustum);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    int regradedDiff = maxDifference(graded, pixels(w, h));
+    fx.restoreRaw(fbo, w, h, true);
+    boolean changed = maxDifference(raw, graded) > 8;
+    System.out.printf("feedback check: grade changes the picture: %s; raw restored (max diff %d): %s; same frame graded again (max diff %d): %s%n",
+      changed ? "yes" : "NO", restoredDiff, restoredDiff == 0 ? "ok" : "FAIL", regradedDiff, regradedDiff == 0 ? "ok" : "FAIL");
+    if (!changed || restoredDiff != 0 || regradedDiff != 0) throw new IllegalStateException("fx feedback check failed");
+
+    for (int i = 0; i < 10; i++) { fx.apply(fbo, color, depth, w, h, frustum); fx.restoreRaw(fbo, w, h, true); }
     glFinish();
     long start = System.nanoTime();
     int runs = 50;
-    for (int i = 0; i < runs; i++) fx.apply(fbo, color, depth, w, h, frustum);
+    for (int i = 0; i < runs; i++) { fx.apply(fbo, color, depth, w, h, frustum); fx.restoreRaw(fbo, w, h, true); }
     glFinish();
     System.out.printf("fx at %dx%d: %.2f ms per frame%n", w, h, (System.nanoTime() - start) / 1e6 / runs);
     error = glGetError();
     if (error != GL_NO_ERROR) System.out.println("GL error 0x" + Integer.toHexString(error));
+
+    // Control: grading twice without putting the raw scene back is what used to happen to every pixel the game does not
+    // redraw. Each pass changes the picture again (contrast and vignette compound); the numbers show how fast.
+    fx.apply(fbo, color, depth, w, h, frustum);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    byte[] once = pixels(w, h);
+    for (int i = 0; i < 30; i++) fx.apply(fbo, color, depth, w, h, frustum);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    System.out.printf("control, no restore: after 30 more grades the picture differs from the first by up to %d of 255%n",
+      maxDifference(once, pixels(w, h)));
     fx.release();
     GLFW.glfwDestroyWindow(window);
     GLFW.glfwTerminate();

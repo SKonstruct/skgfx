@@ -503,16 +503,22 @@ final class SkGfxPipeline
         }
       }
     } catch (Throwable t) {
-      System.err.println("[skgfx] post-processing stopped after error: " + t);
-      fxOn = false;
-      try {
-        if (fx != null) fx.release();
-      } catch (Throwable ignored) {
-        // the context may be gone; the objects go with it
-      }
-      fx = null;
-      while (glGetError() != GL_NO_ERROR) { } // not the game's
+      fxFailed(t);
     }
+  }
+
+  /** The chain failed: it stays off for the rest of the run and the game carries on with the plain scene. */
+  private void fxFailed (Throwable t)
+  {
+    System.err.println("[skgfx] post-processing stopped after error: " + t);
+    fxOn = false;
+    try {
+      if (fx != null) fx.release();
+    } catch (Throwable ignored) {
+      // the context may be gone; the objects go with it
+    }
+    fx = null;
+    while (glGetError() != GL_NO_ERROR) { } // not the game's
   }
 
   /** Optical flow for generated frames; null until first needed, and for good after a failure ({@link #flowOn}). */
@@ -689,6 +695,14 @@ final class SkGfxPipeline
   void afterSwap ()
   {
     fxDone = false;
+    if (fx != null) {
+      try {
+        // The next frame starts from the raw scene, not the graded one (a multisampled target is rewritten whole).
+        fx.restoreRaw(framebuffer, scaledWidth, scaledHeight, samples == 0);
+      } catch (Throwable t) {
+        fxFailed(t);
+      }
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer());
     hasFrame = true;
   }

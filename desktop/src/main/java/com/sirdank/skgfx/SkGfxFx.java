@@ -77,11 +77,14 @@ final class SkGfxFx
   private int aoProgram, blurProgram, brightProgram, finalProgram;
   private int logged;
   private double[] lastFrustum;
+  /** The graded picture replaced the scene colour this frame: {@link #copy} still holds the raw scene to put back. */
+  private boolean wroteBack;
 
   /**
    * Runs the chain over the scene colour in {@code framebuffer} (single-sample, {@code w x h}), reading
-   * {@code depthTexture}, and leaves the result in the same colour texture. {@code frustum} is the world pass's
-   * {@code l, r, b, t, near, far}; without one the frame is left as it is.
+   * {@code depthTexture}, and leaves the result in the same colour texture (the raw scene stays in a copy; see
+   * {@link #restoreRaw}). {@code frustum} is the world pass's {@code l, r, b, t, near, far}; without one the frame is
+   * left as it is.
    */
   void apply (int framebuffer, int colorTexture, int depthTexture, int w, int h, double[] frustum)
   {
@@ -127,11 +130,12 @@ final class SkGfxFx
       if (bloom > 0f) {
         pass(brightT, brightProgram, copy.texture);
         glUniform1f(loc(brightProgram, "uThreshold"), threshold);
+        glUniform2f(loc(brightProgram, "uOff"), 1f / copy.width, 1f / copy.height);
         SkGfxPipeline.drawFullScreenQuad();
         blur(brightT, bloomA, 0, frustum, 1f, 0f);
         blur(bloomA, bloomB, 0, frustum, 0f, 1f);
-        blur(bloomB, bloomA, 0, frustum, 2f, 0f);
-        blur(bloomA, bloomB, 0, frustum, 0f, 2f);
+        blur(bloomB, bloomA, 0, frustum, 1f, 0f);
+        blur(bloomA, bloomB, 0, frustum, 0f, 1f);
       }
 
       // Combine over the scene's own colour texture.
@@ -150,11 +154,36 @@ final class SkGfxFx
       glUniform1f(loc(finalProgram, "uContrast"), contrast);
       glUniform1f(loc(finalProgram, "uVignette"), vignette);
       SkGfxPipeline.drawFullScreenQuad();
+      wroteBack = true;
     } finally {
       glActiveTexture(GL_TEXTURE0);
       glUseProgram(program);
       glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawBinding);
       glBindFramebuffer(GL_READ_FRAMEBUFFER, readBinding);
+      glPopAttrib();
+    }
+  }
+
+  /**
+   * Call after the frame has been presented. The game does not redraw every pixel every frame (a loading screen, areas
+   * it leaves alone), so what the scene target holds when a frame ends is the next frame's starting point. The graded
+   * picture written over it would go through the grade again and again until it is black or pure primaries: the raw
+   * scene is put back instead. {@code restore} is false when the game draws into a multisampled target, whose resolve
+   * rewrites every pixel anyway. Leaves GL's framebuffer bindings changed: the caller points them at the game's target.
+   */
+  void restoreRaw (int framebuffer, int w, int h, boolean restore)
+  {
+    if (!wroteBack) return;
+    wroteBack = false;
+    if (!restore || copy == null || copy.width != w || copy.height != h) return;
+    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_SCISSOR_BIT);
+    try {
+      glDisable(GL_SCISSOR_TEST); // the game's scissor rectangle would clip the blit
+      glColorMask(true, true, true, true);
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, copy.framebuffer);
+      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+      glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    } finally {
       glPopAttrib();
     }
   }
@@ -205,12 +234,13 @@ final class SkGfxFx
     width = w;
     height = h;
     int hw = Math.max(1, w / 2), hh = Math.max(1, h / 2);
+    int qw = Math.max(1, w / 4), qh = Math.max(1, h / 4); // the bloom is soft anyway: a quarter of the pixels
     copy = new Target(w, h);
     aoA = new Target(hw, hh);
     aoB = new Target(hw, hh);
-    brightT = new Target(hw, hh);
-    bloomA = new Target(hw, hh);
-    bloomB = new Target(hw, hh);
+    brightT = new Target(qw, qh);
+    bloomA = new Target(qw, qh);
+    bloomB = new Target(qw, qh);
     if (aoProgram == 0) {
       aoProgram = SkGfxPipeline.program(SkGfxPipeline.VERTEX_SOURCE, AO_SOURCE.replace("@SAMPLES@", String.valueOf(aoSamples)));
       blurProgram = SkGfxPipeline.program(SkGfxPipeline.VERTEX_SOURCE, BLUR_SOURCE);
@@ -227,6 +257,7 @@ final class SkGfxFx
   {
     for (Target t : new Target[] {copy, aoA, aoB, brightT, bloomA, bloomB}) if (t != null) t.delete();
     copy = aoA = aoB = brightT = bloomA = bloomB = null;
+    wroteBack = false;
   }
 
   /** Frees every GL object (the context is about to go, or fx is being switched off). */
@@ -312,7 +343,10 @@ final class SkGfxFx
     }
     """;
 
-  /** Seven-tap blur along one axis; with depth, taps across a depth edge are dropped so occlusion does not bleed. */
+  /**
+   * Five-tap blur along one axis (a nine-tap Gaussian through linear filtering); with depth, taps across a depth edge
+   * are dropped so occlusion does not bleed. Depth is only read when it is used.
+   */
   private static final String BLUR_SOURCE = """
     #version 120
     uniform sampler2D uTex;
@@ -322,13 +356,13 @@ final class SkGfxFx
     """ + VIEW + """
     void main() {
       vec2 uv = gl_TexCoord[0].st;
-      float cd = linearZ(texture2D(uDepth, uv).r);
+      float cd = uUseDepth > 0.5 ? linearZ(texture2D(uDepth, uv).r) : 0.0;
       vec4 sum = texture2D(uTex, uv) * 0.2270;
       float wsum = 0.2270;
-      for (int i = 1; i <= 3; i++) {
-        float w = i == 1 ? 0.1946 : (i == 2 ? 0.1216 : 0.0541);
+      for (int i = 1; i <= 2; i++) {
+        float w = i == 1 ? 0.3162 : 0.0703;
         for (int s = -1; s <= 1; s += 2) {
-          vec2 o = uv + uStep * float(i) * float(s) * 1.5;
+          vec2 o = uv + uStep * (i == 1 ? 1.3846 : 3.2308) * float(s);
           float k = w;
           if (uUseDepth > 0.5) k *= 1.0 - smoothstep(0.1, 0.6, abs(linearZ(texture2D(uDepth, o).r) - cd) / max(cd * 0.05, 0.05));
           sum += texture2D(uTex, o) * k;
@@ -339,21 +373,31 @@ final class SkGfxFx
     }
     """;
 
+  /**
+   * What glows: the scene's luminance (not its brightest channel, which made every sunlit sandy floor glow) above the
+   * threshold, with a soft knee. Four bilinear taps average the 4x4 block this quarter-size texel stands for, so the
+   * bloom does not shimmer as the camera moves.
+   */
   private static final String BRIGHT_SOURCE = """
     #version 120
     uniform sampler2D uTex;
+    uniform vec2 uOff;       // one source pixel
     uniform float uThreshold;
     void main() {
-      vec3 c = texture2D(uTex, gl_TexCoord[0].st).rgb;
-      float peak = max(c.r, max(c.g, c.b));
-      float k = max(0.0, peak - uThreshold) / max(0.0001, 1.0 - uThreshold);
-      gl_FragColor = vec4(c * k * k, 1.0);
+      vec2 uv = gl_TexCoord[0].st;
+      vec3 c = texture2D(uTex, uv + uOff * vec2(-1.0, -1.0)).rgb + texture2D(uTex, uv + uOff * vec2(1.0, -1.0)).rgb
+             + texture2D(uTex, uv + uOff * vec2(-1.0, 1.0)).rgb + texture2D(uTex, uv + uOff * vec2(1.0, 1.0)).rgb;
+      c *= 0.25;
+      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      gl_FragColor = vec4(c * smoothstep(uThreshold, uThreshold + max(1.0 - uThreshold, 0.2), l), 1.0);
     }
     """;
 
   /**
-   * Occlusion darkens, bloom adds, then grading on luminance only so hues do not shift: contrast about mid grey,
-   * saturation along the line through grey, and a soft shoulder so highlights approach white without clipping.
+   * Occlusion darkens, bloom fills the dark around bright things (and fades out where the scene is already bright, so
+   * sunlit areas do not wash out), then grading: contrast about mid grey, saturation along the line through grey,
+   * eased off in the highlights so warm sunlit surfaces do not turn neon, and a vignette. A pixel pushed past white is
+   * scaled back by its brightest channel, which keeps its hue.
    */
   private static final String FINAL_SOURCE = """
     #version 120
@@ -365,15 +409,10 @@ final class SkGfxFx
       vec2 uv = gl_TexCoord[0].st;
       vec3 c = texture2D(uScene, uv).rgb;
       if (uAo > 0.5) c *= texture2D(uAoTex, uv).r;
-      c += texture2D(uBloomTex, uv).rgb * uBloom;
+      c += texture2D(uBloomTex, uv).rgb * uBloom * (1.0 - clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0));
       c = max((c - 0.5) * uContrast + 0.5, 0.0);
       float g = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      c = max(mix(vec3(g), c, uSaturation), 0.0);
-      float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      if (lum > 0.85 && lum > 0.0001) {
-        float rolled = 0.85 + 0.15 * (1.0 - exp(-(lum - 0.85) / 0.15));
-        c *= rolled / lum;
-      }
+      c = max(mix(vec3(g), c, mix(uSaturation, 1.0, smoothstep(0.6, 1.0, g))), 0.0);
       float peak = max(c.r, max(c.g, c.b));
       if (peak > 1.0) c /= peak;
       c *= 1.0 - uVignette * smoothstep(0.35, 1.0, length(uv - 0.5) * 1.4142);

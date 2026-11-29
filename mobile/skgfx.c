@@ -9,7 +9,7 @@
 // Shader effects (skgfx_set_fx): ambient occlusion, bloom and colour grading on the 3D scene, before the HUD layer is laid
 // over it. The scene target then keeps its depth as a texture; the world's projection is read from gl4es' own matrix
 // (glGetFloatv(GL_PROJECTION_MATRIX)) while the world is drawn, so nothing of the game is named. The chain is the desktop
-// agent's (SkGfxFx.java) in GLSL ES 1.00, with the values of skgfx-settings.json, but lighter for a phone: 8 occlusion
+// agent's (SkGfxFx.java) in GLSL ES 1.00, with the values of skgfx-settings.json, but lighter for a phone: 6 occlusion
 // samples, and the bloom at a quarter of the scene's size. Fails open: no depth texture, no highp, a shader that does not
 // compile, or an error leaves the picture as the game drew it.
 //
@@ -289,9 +289,9 @@ static GLuint link_program(const char *frag) {
 // The values of the desktop agent's skgfx-settings.json (keep in step: SkGfxMobileDefaultsTest checks them).
 #define FX_AO 0.8f
 #define FX_AO_RADIUS 0.4f
-#define FX_BLOOM 0.6f
-#define FX_BLOOM_THRESHOLD 0.55f
-#define FX_SATURATION 1.08f
+#define FX_BLOOM 0.5f
+#define FX_BLOOM_THRESHOLD 0.8f
+#define FX_SATURATION 1.05f
 #define FX_CONTRAST 1.03f
 #define FX_VIGNETTE 0.1f
 
@@ -389,20 +389,27 @@ static const char *FX_BLUR_SRC =
     "  gl_FragColor = sum / wsum;\n"
     "}\n";
 
+// What glows: the scene's luminance (not its brightest channel, which made every sunlit sandy floor glow) above the
+// threshold, with a soft knee. Four bilinear taps average the 4x4 block this quarter-size texel stands for, so the bloom
+// does not shimmer as the camera moves. uOff is one source pixel.
 static const char *FX_BRIGHT_SRC =
     FX_PRECISION
     "uniform sampler2D uTex;\n"
+    "uniform vec2 uOff;\n"
     "uniform float uThreshold;\n"
     "varying vec2 vUv;\n"
     "void main() {\n"
-    "  vec3 c = texture2D(uTex, vUv).rgb;\n"
-    "  float peak = max(c.r, max(c.g, c.b));\n"
-    "  float k = max(0.0, peak - uThreshold) / max(0.0001, 1.0 - uThreshold);\n"
-    "  gl_FragColor = vec4(c * k * k, 1.0);\n"
+    "  vec3 c = texture2D(uTex, vUv + uOff * vec2(-1.0, -1.0)).rgb + texture2D(uTex, vUv + uOff * vec2(1.0, -1.0)).rgb\n"
+    "         + texture2D(uTex, vUv + uOff * vec2(-1.0, 1.0)).rgb + texture2D(uTex, vUv + uOff * vec2(1.0, 1.0)).rgb;\n"
+    "  c *= 0.25;\n"
+    "  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
+    "  gl_FragColor = vec4(c * smoothstep(uThreshold, uThreshold + max(1.0 - uThreshold, 0.2), l), 1.0);\n"
     "}\n";
 
-// Occlusion darkens, bloom adds, then grading on luminance only so hues do not shift: contrast about mid grey, saturation
-// along the line through grey, a soft shoulder so highlights approach white without clipping, and a vignette.
+// Occlusion darkens, bloom fills the dark around bright things (and fades out where the scene is already bright, so sunlit
+// areas do not wash out), then grading: contrast about mid grey, saturation along the line through grey, eased off in the
+// highlights so warm sunlit surfaces do not turn neon, and a vignette. A pixel pushed past white is scaled back by its
+// brightest channel, which keeps its hue.
 static const char *FX_FINAL_SRC =
     FX_PRECISION
     "uniform sampler2D uScene;\n"
@@ -414,15 +421,10 @@ static const char *FX_FINAL_SRC =
     "  vec2 uv = vUv;\n"
     "  vec3 c = texture2D(uScene, uv).rgb;\n"
     "  if (uAo > 0.5) c *= texture2D(uAoTex, uv).r;\n"
-    "  c += texture2D(uBloomTex, uv).rgb * uBloom;\n"
+    "  c += texture2D(uBloomTex, uv).rgb * uBloom * (1.0 - clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0));\n"
     "  c = max((c - 0.5) * uContrast + 0.5, 0.0);\n"
     "  float g = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
-    "  c = max(mix(vec3(g), c, uSaturation), 0.0);\n"
-    "  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
-    "  if (lum > 0.85 && lum > 0.0001) {\n"
-    "    float rolled = 0.85 + 0.15 * (1.0 - exp(-(lum - 0.85) / 0.15));\n"
-    "    c *= rolled / lum;\n"
-    "  }\n"
+    "  c = max(mix(vec3(g), c, mix(uSaturation, 1.0, smoothstep(0.6, 1.0, g))), 0.0);\n"
     "  float peak = max(c.r, max(c.g, c.b));\n"
     "  if (peak > 1.0) c /= peak;\n"
     "  c *= 1.0 - uVignette * smoothstep(0.35, 1.0, length(uv - 0.5) * 1.4142);\n"
@@ -432,7 +434,7 @@ static const char *FX_FINAL_SRC =
 static struct {
     GLint ao_depth, ao_frustum, ao_nearfar, ao_texel, ao_radius, ao_strength;
     GLint blur_tex, blur_depth, blur_step, blur_usedepth, blur_nearfar;
-    GLint bright_tex, bright_threshold;
+    GLint bright_tex, bright_threshold, bright_off;
     GLint final_scene, final_ao, final_bloom, final_use_ao, final_bloom_k, final_sat, final_contrast, final_vignette;
 } fxu;
 
@@ -943,6 +945,7 @@ static int fx_build(void) {
     fxu.blur_nearfar = glGetUniformLocation(g.prog_blur, "uNearFar");
     fxu.bright_tex = glGetUniformLocation(g.prog_bright, "uTex");
     fxu.bright_threshold = glGetUniformLocation(g.prog_bright, "uThreshold");
+    fxu.bright_off = glGetUniformLocation(g.prog_bright, "uOff");
     fxu.final_scene = glGetUniformLocation(g.prog_final, "uScene");
     fxu.final_ao = glGetUniformLocation(g.prog_final, "uAoTex");
     fxu.final_bloom = glGetUniformLocation(g.prog_final, "uBloomTex");
@@ -1019,11 +1022,11 @@ static GLuint run_fx(void) {
     // The bright parts of the scene, blurred at a quarter of its size.
     fx_target(&g.bright, g.prog_bright);
     glUniform1f(fxu.bright_threshold, FX_BLOOM_THRESHOLD);
+    glUniform2f(fxu.bright_off, 1.0f / (float)g.scene.w, 1.0f / (float)g.scene.h);
     fx_bind(0, g.scene.tex);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    // One horizontal and one vertical pass: at a quarter of the scene's size that is already a soft glow, and half the cost of two pairs.
     fx_blur(&g.bright, &g.bloom_a, 0, 1.0f, 0.0f);
-    fx_blur(&g.bloom_a, &g.bloom_b, 0, 0.0f, 1.0f);
-    fx_blur(&g.bloom_b, &g.bloom_a, 0, 1.0f, 0.0f);
     fx_blur(&g.bloom_a, &g.bloom_b, 0, 0.0f, 1.0f);
     // Everything together, at the scene's size.
     fx_target(&g.fx_out, g.prog_final);

@@ -17,17 +17,17 @@
       "description": "0 fast (8 samples), 1 balanced (12), 2 best (20). Costs GPU time."
     },
     "bloom": {
-      "type": "float", "min": 0, "max": 3, "default": 0.6,
+      "type": "float", "min": 0, "max": 3, "default": 0.5,
       "label": "Bloom",
       "description": "Glow around bright things. 0 turns it off."
     },
     "bloomThreshold": {
-      "type": "float", "min": 0, "max": 1.5, "default": 0.55,
+      "type": "float", "min": 0, "max": 1.5, "default": 0.8,
       "label": "Bloom threshold",
-      "description": "How bright something must be before it glows."
+      "description": "How bright (in luminance) something must be before it glows. Higher keeps sunlit areas crisp."
     },
     "saturation": {
-      "type": "float", "min": 0, "max": 3, "default": 1.08,
+      "type": "float", "min": 0, "max": 3, "default": 1.05,
       "label": "Saturation",
       "description": "Colour strength. 1 leaves the game's colours as they are."
     },
