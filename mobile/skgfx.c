@@ -6,6 +6,13 @@
 // pass (found by the same rule on desktop: the first full-window glOrtho after the 3D world) is
 // redirected into a second target at the window's real resolution and composited over the scene.
 //
+// Shader effects (skgfx_set_fx): ambient occlusion, bloom and colour grading on the 3D scene, before the HUD layer is laid
+// over it. The scene target then keeps its depth as a texture; the world's projection is read from gl4es' own matrix
+// (glGetFloatv(GL_PROJECTION_MATRIX)) while the world is drawn, so nothing of the game is named. The chain is the desktop
+// agent's (SkGfxFx.java) in GLSL ES 1.00, with the values of skgfx-settings.json, but lighter for a phone: 8 occlusion
+// samples, and the bloom at a quarter of the scene's size. Fails open: no depth texture, no highp, a shader that does not
+// compile, or an error leaves the picture as the game drew it.
+//
 // GL discipline: gl4es caches GL state, so anything it tracks is changed through its own entry points,
 // and everything we change behind its back (our programs, bindings, vertex attribute 0) is restored to
 // exactly what it was. Nothing here draws text: the FPS counter is a native view fed by skgfx_frames().
@@ -13,6 +20,7 @@
 #include "skgfx.h"
 
 #include <dlfcn.h>
+#include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,6 +65,7 @@ static _Atomic int cfg_enabled;
 static _Atomic int cfg_scale_pm = 1000;  // per mille
 static _Atomic int cfg_sharp_pm;         // per mille
 static _Atomic int cfg_hud;
+static _Atomic int cfg_fx;             // shader effects wanted
 static _Atomic int cfg_failed;           // set once the pass could not be set up: everything stays off
 static atomic_uint_fast64_t frame_count;
 
@@ -65,8 +74,14 @@ static int scaled_dim(int n, int pm) {
     return v < 1 ? 1 : v;
 }
 
+// The offscreen path is wanted for scale, sharpening, Sharp HUD or the shader effects.
+static int cfg_wanted(void) { return atomic_load(&cfg_enabled) || atomic_load(&cfg_fx); }
+
+// The HUD gets its own layer when Sharp HUD is on and the scene is smaller than the window, and always with the shader
+// effects (they must not touch the HUD).
 static int hud_effective(int nw, int nh) {
     int pm = atomic_load(&cfg_scale_pm);
+    if (atomic_load(&cfg_fx)) return 1;
     return atomic_load(&cfg_hud) && (scaled_dim(nw, pm) != nw || scaled_dim(nh, pm) != nh);
 }
 
@@ -84,11 +99,13 @@ void skgfx_set_config(int enabled, float scale, float sharpen, int hud) {
     atomic_store(&cfg_enabled, enabled != 0);
 }
 
+void skgfx_set_fx(int on) { atomic_store(&cfg_fx, on != 0); }
+
 void skgfx_believed_size(int nw, int nh, int *bw, int *bh) {
     if (!bw || !bh) return;
     // A surface that is gone or not laid out yet reports 0 x 0: there is nothing to scale, so the platform's own
     // numbers are returned unchanged (scaled_dim would turn 0 into 1 and the scale factor into infinity).
-    if (nw <= 0 || nh <= 0 || !atomic_load(&cfg_enabled) || atomic_load(&cfg_failed)) {
+    if (nw <= 0 || nh <= 0 || !cfg_wanted() || atomic_load(&cfg_failed)) {
         *bw = nw;
         *bh = nh;
         return;
@@ -105,12 +122,15 @@ void skgfx_believed_size(int nw, int nh, int *bw, int *bh) {
 
 uint64_t skgfx_frames(void) { return atomic_load(&frame_count); }
 
-int skgfx_wanted(void) { return atomic_load(&cfg_enabled) && !atomic_load(&cfg_failed); }
+int skgfx_wanted(void) { return cfg_wanted() && !atomic_load(&cfg_failed); }
 
 // --- render-thread state ----------------------------------------------------------------------
+// kind: TARGET_DEPTH_RB (colour and a depth/stencil renderbuffer, what the game draws into), TARGET_COLOR (colour only,
+// for the effect passes) or TARGET_DEPTH_TEX (colour and the depth/stencil as a texture, which the effects sample).
+enum { TARGET_DEPTH_RB, TARGET_COLOR, TARGET_DEPTH_TEX };
 typedef struct {
-    GLuint fbo, tex, depth;
-    int w, h;
+    GLuint fbo, tex, depth, dtex;
+    int w, h, kind;
 } target_t;
 
 static struct {
@@ -124,6 +144,13 @@ static struct {
     int hud_eff;
     float fx, fy;     // scene size / window size, for scaling the game's viewport and scissor
     target_t scene, ui;
+    // Shader effects: supported by this GL, the projection of the world pass, and the passes' targets and programs.
+    int fx_supported, fx_built, fx_samples, fx_active;
+    int have_frustum;
+    float frustum[6];
+    target_t fx_out, ao_a, ao_b, bright, bloom_a, bloom_b;
+    GLuint prog_ao, prog_blur, prog_bright, prog_final;
+    void (*glGetFloatv_gl4es)(GLenum, GLfloat *);
     GLuint prog_cas, prog_copy, vbo;
     GLint cas_tex, cas_texel, cas_sharp, copy_tex;
     int world_draws;
@@ -140,6 +167,10 @@ static struct {
     void (*glBlendFunc)(GLenum, GLenum);
     void (*glBlendFuncSeparate)(GLenum, GLenum, GLenum, GLenum);
 } g = { .bblend_s = GL_SRC_ALPHA, .bblend_d = GL_ONE_MINUS_SRC_ALPHA };
+
+// Defined with the effect passes below; the disengage and reconfigure code above them needs them.
+static void fx_free_targets(void);
+static void fx_unsupported(const char *why);
 
 static int drain_errors(const char *where) {
     int n = 0;
@@ -250,10 +281,174 @@ static GLuint link_program(const char *frag) {
     return p;
 }
 
+// --- shader effects ---------------------------------------------------------------------------
+// The values of the desktop agent's skgfx-settings.json (keep in step: SkGfxMobileDefaultsTest checks them).
+#define FX_AO 0.8f
+#define FX_AO_RADIUS 0.4f
+#define FX_BLOOM 0.6f
+#define FX_BLOOM_THRESHOLD 0.55f
+#define FX_SATURATION 1.08f
+#define FX_CONTRAST 1.03f
+#define FX_VIGNETTE 0.1f
+
+#define FX_PRECISION \
+    "precision highp float;\n"
+
+// Window depth to a view-space position, from the glFrustum parameters of the world's projection.
+#define FX_VIEW \
+    "uniform vec4 uFrustum;\n" \
+    "uniform vec2 uNearFar;\n" \
+    "float linearZ(float d) {\n" \
+    "  float ndc = d * 2.0 - 1.0;\n" \
+    "  return 2.0 * uNearFar.x * uNearFar.y / (uNearFar.y + uNearFar.x - ndc * (uNearFar.y - uNearFar.x));\n" \
+    "}\n" \
+    "vec3 viewPos(vec2 uv, float d) {\n" \
+    "  float z = linearZ(d);\n" \
+    "  vec2 ndc = uv * 2.0 - 1.0;\n" \
+    "  float x = (ndc.x * (uFrustum.y - uFrustum.x) * 0.5 + (uFrustum.y + uFrustum.x) * 0.5) * z / uNearFar.x;\n" \
+    "  float y = (ndc.y * (uFrustum.w - uFrustum.z) * 0.5 + (uFrustum.w + uFrustum.z) * 0.5) * z / uNearFar.x;\n" \
+    "  return vec3(x, y, -z);\n" \
+    "}\n"
+
+// Ambient occlusion from the depth buffer, at half the scene's size. SAMPLES is defined in front of it.
+static const char *FX_AO_SRC =
+    FX_PRECISION
+    "uniform highp sampler2D uDepth;\n"
+    "uniform vec2 uTexel;\n"
+    "uniform float uRadius;\n"
+    "uniform float uStrength;\n"
+    "varying vec2 vUv;\n"
+    FX_VIEW
+    "vec3 at(vec2 uv) { return viewPos(uv, texture2D(uDepth, uv).r); }\n"
+    "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
+    "void main() {\n"
+    "  vec2 uv = vUv;\n"
+    "  float d = texture2D(uDepth, uv).r;\n"
+    "  if (d >= 0.9999) { gl_FragColor = vec4(1.0); return; }\n"
+    "  vec3 p = viewPos(uv, d);\n"
+    "  vec2 tx = uTexel * 2.0;\n"
+    "  vec3 r = at(uv + vec2(tx.x, 0.0)); vec3 l = at(uv - vec2(tx.x, 0.0));\n"
+    "  vec3 u = at(uv + vec2(0.0, tx.y)); vec3 b = at(uv - vec2(0.0, tx.y));\n"
+    "  vec3 dx = abs(r.z - p.z) < abs(p.z - l.z) ? r - p : p - l;\n"
+    "  vec3 dy = abs(u.z - p.z) < abs(p.z - b.z) ? u - p : p - b;\n"
+    "  vec3 n = normalize(cross(dx, dy));\n"
+    "  if (n.z < 0.0) n = -n;\n"
+    "  float uvRadius = uRadius * uNearFar.x / (-p.z) / (uFrustum.y - uFrustum.x);\n"
+    "  uvRadius = clamp(uvRadius, 4.0 * uTexel.x, 0.12);\n"
+    "  float spin = ign(gl_FragCoord.xy) * 6.2831853;\n"
+    "  float occ = 0.0;\n"
+    "  for (int i = 0; i < SAMPLES; i++) {\n"
+    "    float t = (float(i) + 0.5) / float(SAMPLES);\n"
+    "    float a = spin + t * 6.2831853 * 3.0;\n"
+    "    vec2 suv = uv + vec2(cos(a), sin(a)) * sqrt(t) * uvRadius * vec2(1.0, (uFrustum.y - uFrustum.x) / (uFrustum.w - uFrustum.z));\n"
+    "    if (suv.x < 0.0 || suv.y < 0.0 || suv.x > 1.0 || suv.y > 1.0) continue;\n"
+    "    float sd = texture2D(uDepth, suv).r;\n"
+    "    if (sd >= 0.9999) continue;\n"
+    "    vec3 v = viewPos(suv, sd) - p;\n"
+    "    float dist = length(v);\n"
+    "    if (dist < 0.0001) continue;\n"
+    "    float facing = dot(n, v / dist);\n"
+    "    float range = 1.0 - smoothstep(uRadius, uRadius * 3.0, dist);\n"
+    "    occ += max(0.0, facing - 0.05) * (uRadius / (uRadius + dist)) * range;\n"
+    "  }\n"
+    "  float ao = clamp(1.0 - uStrength * clamp(occ / float(SAMPLES) * 2.0, 0.0, 1.0), 0.0, 1.0);\n"
+    "  gl_FragColor = vec4(ao, ao, ao, 1.0);\n"
+    "}\n";
+
+// Seven-tap blur along one axis; with depth, taps across a depth edge are dropped so occlusion does not bleed.
+static const char *FX_BLUR_SRC =
+    FX_PRECISION
+    "uniform sampler2D uTex;\n"
+    "uniform highp sampler2D uDepth;\n"
+    "uniform vec2 uStep;\n"
+    "uniform float uUseDepth;\n"
+    "varying vec2 vUv;\n"
+    FX_VIEW
+    "void main() {\n"
+    "  vec2 uv = vUv;\n"
+    "  float cd = uUseDepth > 0.5 ? linearZ(texture2D(uDepth, uv).r) : 0.0;\n"
+    "  vec4 sum = texture2D(uTex, uv) * 0.2270;\n"
+    "  float wsum = 0.2270;\n"
+    "  for (int i = 1; i <= 3; i++) {\n"
+    "    float w = i == 1 ? 0.1946 : (i == 2 ? 0.1216 : 0.0541);\n"
+    "    for (int s = -1; s <= 1; s += 2) {\n"
+    "      vec2 o = uv + uStep * float(i) * float(s) * 1.5;\n"
+    "      float k = w;\n"
+    "      if (uUseDepth > 0.5) k *= 1.0 - smoothstep(0.1, 0.6, abs(linearZ(texture2D(uDepth, o).r) - cd) / max(cd * 0.05, 0.05));\n"
+    "      sum += texture2D(uTex, o) * k;\n"
+    "      wsum += k;\n"
+    "    }\n"
+    "  }\n"
+    "  gl_FragColor = sum / wsum;\n"
+    "}\n";
+
+static const char *FX_BRIGHT_SRC =
+    FX_PRECISION
+    "uniform sampler2D uTex;\n"
+    "uniform float uThreshold;\n"
+    "varying vec2 vUv;\n"
+    "void main() {\n"
+    "  vec3 c = texture2D(uTex, vUv).rgb;\n"
+    "  float peak = max(c.r, max(c.g, c.b));\n"
+    "  float k = max(0.0, peak - uThreshold) / max(0.0001, 1.0 - uThreshold);\n"
+    "  gl_FragColor = vec4(c * k * k, 1.0);\n"
+    "}\n";
+
+// Occlusion darkens, bloom adds, then grading on luminance only so hues do not shift: contrast about mid grey, saturation
+// along the line through grey, a soft shoulder so highlights approach white without clipping, and a vignette.
+static const char *FX_FINAL_SRC =
+    FX_PRECISION
+    "uniform sampler2D uScene;\n"
+    "uniform sampler2D uAoTex;\n"
+    "uniform sampler2D uBloomTex;\n"
+    "uniform float uAo, uBloom, uSaturation, uContrast, uVignette;\n"
+    "varying vec2 vUv;\n"
+    "void main() {\n"
+    "  vec2 uv = vUv;\n"
+    "  vec3 c = texture2D(uScene, uv).rgb;\n"
+    "  if (uAo > 0.5) c *= texture2D(uAoTex, uv).r;\n"
+    "  c += texture2D(uBloomTex, uv).rgb * uBloom;\n"
+    "  c = max((c - 0.5) * uContrast + 0.5, 0.0);\n"
+    "  float g = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
+    "  c = max(mix(vec3(g), c, uSaturation), 0.0);\n"
+    "  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
+    "  if (lum > 0.85 && lum > 0.0001) {\n"
+    "    float rolled = 0.85 + 0.15 * (1.0 - exp(-(lum - 0.85) / 0.15));\n"
+    "    c *= rolled / lum;\n"
+    "  }\n"
+    "  float peak = max(c.r, max(c.g, c.b));\n"
+    "  if (peak > 1.0) c /= peak;\n"
+    "  c *= 1.0 - uVignette * smoothstep(0.35, 1.0, length(uv - 0.5) * 1.4142);\n"
+    "  gl_FragColor = vec4(c, 1.0);\n"
+    "}\n";
+
+static struct {
+    GLint ao_depth, ao_frustum, ao_nearfar, ao_texel, ao_radius, ao_strength;
+    GLint blur_tex, blur_depth, blur_step, blur_usedepth, blur_nearfar;
+    GLint bright_tex, bright_threshold;
+    GLint final_scene, final_ao, final_bloom, final_use_ao, final_bloom_k, final_sat, final_contrast, final_vignette;
+} fxu;
+
+// The perspective projection in a column-major matrix (what glFrustum builds) as l, r, b, t, near, far; 0 when the matrix is
+// anything else (orthographic, identity, mirrored).
+static int frustum_of(const GLfloat m[16], float out[6]) {
+    double m0 = m[0], m5 = m[5], m8 = m[8], m9 = m[9], m10 = m[10], m11 = m[11], m14 = m[14], m15 = m[15];
+    if (m11 != -1.0 || m15 != 0.0 || !(m0 > 0.0) || !(m5 > 0.0)) return 0;
+    double n = m14 / (m10 - 1.0), f = m14 / (m10 + 1.0);
+    if (!(n > 0.0) || !(f > n) || !isfinite(f)) return 0;
+    out[0] = (float)(n * (m8 - 1.0) / m0);
+    out[1] = (float)(n * (m8 + 1.0) / m0);
+    out[2] = (float)(n * (m9 - 1.0) / m5);
+    out[3] = (float)(n * (m9 + 1.0) / m5);
+    out[4] = (float)n;
+    out[5] = (float)f;
+    return 1;
+}
+
 // --- targets ----------------------------------------------------------------------------------
 // (Re)allocates a colour texture + depth/stencil renderbuffer behind one framebuffer. The framebuffer
 // name never changes, so what gl4es holds stays valid across a resize.
-static int target_resize(target_t *t, int w, int h) {
+static int target_resize(target_t *t, int w, int h, int kind) {
     GLint prev_fbo = 0, prev_tex = 0, prev_rb = 0;
     clear_pending_errors();
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
@@ -262,7 +457,6 @@ static int target_resize(target_t *t, int w, int h) {
     if (!t->fbo) {
         glGenFramebuffers(1, &t->fbo);
         glGenTextures(1, &t->tex);
-        glGenRenderbuffers(1, &t->depth);
     }
     glBindTexture(GL_TEXTURE_2D, t->tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -270,23 +464,40 @@ static int target_resize(target_t *t, int w, int h) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glBindRenderbuffer(GL_RENDERBUFFER, t->depth);
-    glRenderbufferStorage(GL_RENDERBUFFER, g.packed_ds ? GL_DEPTH24_STENCIL8_OES : GL_DEPTH_COMPONENT16, w, h);
     glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->tex, 0);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t->depth);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g.packed_ds ? t->depth : 0);
+    if (kind == TARGET_DEPTH_RB) {
+        if (!t->depth) glGenRenderbuffers(1, &t->depth);
+        glBindRenderbuffer(GL_RENDERBUFFER, t->depth);
+        glRenderbufferStorage(GL_RENDERBUFFER, g.packed_ds ? GL_DEPTH24_STENCIL8_OES : GL_DEPTH_COMPONENT16, w, h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t->depth);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g.packed_ds ? t->depth : 0);
+    } else if (kind == TARGET_DEPTH_TEX) {
+        // Depth and stencil as one packed texture (needs ES 3 or OES_depth_texture with OES_packed_depth_stencil).
+        if (!t->dtex) glGenTextures(1, &t->dtex);
+        glBindTexture(GL_TEXTURE_2D, t->dtex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_STENCIL_OES, w, h, 0, GL_DEPTH_STENCIL_OES, GL_UNSIGNED_INT_24_8_OES, NULL);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, t->dtex, 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, t->dtex, 0);
+    }
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
     glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
     glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
     int errs = drain_errors("target resize");
     if (status != GL_FRAMEBUFFER_COMPLETE || errs) {
-        SKLOG("target %dx%d incomplete (status 0x%x)", w, h, status);
+        SKLOG("target %dx%d incomplete (status 0x%x, kind %d)", w, h, status, kind);
         return 0;
     }
     t->w = w;
     t->h = h;
+    t->kind = kind;
     return 1;
 }
 
@@ -294,6 +505,7 @@ static void target_free(target_t *t) {
     if (t->fbo) glDeleteFramebuffers(1, &t->fbo);
     if (t->tex) glDeleteTextures(1, &t->tex);
     if (t->depth) glDeleteRenderbuffers(1, &t->depth);
+    if (t->dtex) glDeleteTextures(1, &t->dtex);
     memset(t, 0, sizeof *t);
 }
 
@@ -313,7 +525,18 @@ static GLenum coverage_src_alpha(GLenum dfactor) { return dfactor == GL_ONE ? GL
 static GLenum coverage_dst_alpha(GLenum dfactor) { return dfactor == GL_ONE ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA; }
 
 static void h_draw(int depth_test) {
-    if (depth_test) g.world_draws++;
+    if (!depth_test) return;
+    g.world_draws++;
+    // The world's projection, from gl4es' own matrix (cheap: a copy), every few depth-tested draws.
+    if (g.fx_active && g.glGetFloatv_gl4es && (g.world_draws & 15) == 1) {
+        GLfloat m[16];
+        float f[6];
+        g.glGetFloatv_gl4es(0x0BA7 /* GL_PROJECTION_MATRIX */, m);
+        if (frustum_of(m, f)) {
+            memcpy(g.frustum, f, sizeof f);
+            g.have_frustum = 1;
+        }
+    }
 }
 
 static void h_viewport(int on_default, GLint *x, GLint *y, GLsizei *w, GLsizei *h) {
@@ -351,7 +574,7 @@ static int h_blendfunc(GLenum s, GLenum d) {
 // at the window's real size.
 static void begin_ui(void) {
     if (g.ui.w != g.nw || g.ui.h != g.nh) {
-        if (!target_resize(&g.ui, g.nw, g.nh)) {
+        if (!target_resize(&g.ui, g.nw, g.nh, TARGET_DEPTH_RB)) {
             SKLOG("Sharp HUD layer unavailable: HUD stays in the scene");
             g.hud_broken = 1;
             target_free(&g.ui);
@@ -443,6 +666,8 @@ static void disengage(unsigned window_fbo) {
     g.ui_active = 0;
     target_free(&g.ui);
     target_free(&g.scene);
+    fx_free_targets();
+    g.fx_active = 0;
 }
 
 static void fail(unsigned window_fbo, const char *why) {
@@ -456,7 +681,7 @@ static void reconfigure(unsigned window_fbo, int nw, int nh) {
     // A surface of 0 x 0 (backgrounded, mid-rotation) is not a size to build targets for; the next frame's size
     // is. Nothing changes until then.
     if (nw <= 0 || nh <= 0) return;
-    if (!atomic_load(&cfg_enabled) || atomic_load(&cfg_failed)) {
+    if (!cfg_wanted() || atomic_load(&cfg_failed)) {
         if (g.engaged) disengage(window_fbo);
         return;
     }
@@ -468,12 +693,44 @@ static void reconfigure(unsigned window_fbo, int nw, int nh) {
     g.fx = (float)sw / (float)nw;
     g.fy = (float)sh / (float)nh;
     if (!g.hud_eff && g.ui.fbo) target_free(&g.ui);
-    if (g.scene.w != sw || g.scene.h != sh) {
-        if (!target_resize(&g.scene, sw, sh)) {
-            fail(window_fbo, "scene target");
-            return;
+    // The shader effects need the scene's depth as a texture; without them it stays a renderbuffer.
+    int want_fx = atomic_load(&cfg_fx) && g.fx_supported;
+    int kind = want_fx ? TARGET_DEPTH_TEX : TARGET_DEPTH_RB;
+    if (g.scene.w != sw || g.scene.h != sh || g.scene.kind != kind) {
+        if (!target_resize(&g.scene, sw, sh, kind)) {
+            if (want_fx) {
+                // No depth texture here after all: the effects are off and the scene goes back to a renderbuffer.
+                fx_unsupported("a scene target with a depth texture is not complete");
+                want_fx = 0;
+                kind = TARGET_DEPTH_RB;
+                if (!target_resize(&g.scene, sw, sh, kind)) {
+                    fail(window_fbo, "scene target");
+                    return;
+                }
+            } else {
+                fail(window_fbo, "scene target");
+                return;
+            }
         }
     }
+    if (want_fx) {
+        int aw = sw / 2 < 1 ? 1 : sw / 2, ah = sh / 2 < 1 ? 1 : sh / 2;
+        int bw = sw / 4 < 1 ? 1 : sw / 4, bh = sh / 4 < 1 ? 1 : sh / 4;
+        int ok = 1;
+        if (g.fx_out.w != sw || g.fx_out.h != sh) ok = ok && target_resize(&g.fx_out, sw, sh, TARGET_COLOR);
+        if (g.ao_a.w != aw || g.ao_a.h != ah) ok = ok && target_resize(&g.ao_a, aw, ah, TARGET_COLOR);
+        if (g.ao_b.w != aw || g.ao_b.h != ah) ok = ok && target_resize(&g.ao_b, aw, ah, TARGET_COLOR);
+        if (g.bright.w != bw || g.bright.h != bh) ok = ok && target_resize(&g.bright, bw, bh, TARGET_COLOR);
+        if (g.bloom_a.w != bw || g.bloom_a.h != bh) ok = ok && target_resize(&g.bloom_a, bw, bh, TARGET_COLOR);
+        if (g.bloom_b.w != bw || g.bloom_b.h != bh) ok = ok && target_resize(&g.bloom_b, bw, bh, TARGET_COLOR);
+        if (!ok) {
+            fx_unsupported("an effect target is not complete");
+            want_fx = 0;
+        }
+    } else if (g.fx_out.fbo) {
+        fx_free_targets();
+    }
+    g.fx_active = want_fx;
     if (!g.engaged) {
         g.set_main_fb(g.scene.fbo);
         g.engaged = 1;
@@ -485,7 +742,7 @@ static void reconfigure(unsigned window_fbo, int nw, int nh) {
 
 // --- the present pass -------------------------------------------------------------------------
 typedef struct {
-    GLint fbo, prog, array_buf, viewport[4], active_tex, tex0;
+    GLint fbo, prog, array_buf, viewport[4], active_tex, tex0, tex1, tex2;
     GLboolean scissor, depth, stencil, cull, blend, polyoff;
     GLint blend_src_rgb, blend_dst_rgb, blend_src_a, blend_dst_a, eq_rgb, eq_a;
     GLboolean cmask[4];
@@ -506,6 +763,12 @@ static void save_state(saved_t *s) {
     glGetIntegerv(GL_ACTIVE_TEXTURE, &s->active_tex);
     glActiveTexture(GL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &s->tex0);
+    // The effect passes use units 1 and 2 as well.
+    glActiveTexture(GL_TEXTURE1);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &s->tex1);
+    glActiveTexture(GL_TEXTURE2);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &s->tex2);
+    glActiveTexture(GL_TEXTURE0);
     s->scissor = glIsEnabled(GL_SCISSOR_TEST);
     s->depth = glIsEnabled(GL_DEPTH_TEST);
     s->stencil = glIsEnabled(GL_STENCIL_TEST);
@@ -541,6 +804,11 @@ static void restore_state(const saved_t *s) {
     }
     glBindBuffer(GL_ARRAY_BUFFER, (GLuint)s->array_buf);
     glUseProgram((GLuint)s->prog);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)s->tex2);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)s->tex1);
+    glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, (GLuint)s->tex0);
     glActiveTexture((GLenum)s->active_tex);
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)s->fbo);
@@ -584,6 +852,150 @@ static void draw_quad(GLuint prog, GLuint tex) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
+// --- the effect passes ------------------------------------------------------------------------
+static void fx_free_targets(void) {
+    target_free(&g.fx_out);
+    target_free(&g.ao_a);
+    target_free(&g.ao_b);
+    target_free(&g.bright);
+    target_free(&g.bloom_a);
+    target_free(&g.bloom_b);
+}
+
+static void fx_free_programs(void) {
+    if (g.prog_ao) glDeleteProgram(g.prog_ao);
+    if (g.prog_blur) glDeleteProgram(g.prog_blur);
+    if (g.prog_bright) glDeleteProgram(g.prog_bright);
+    if (g.prog_final) glDeleteProgram(g.prog_final);
+    g.prog_ao = g.prog_blur = g.prog_bright = g.prog_final = 0;
+    g.fx_built = 0;
+}
+
+// The effects cannot run here (no depth texture, a shader that does not compile, a target that is not complete): they
+// stay off for the rest of the run and the scene goes on as the game drew it.
+static void fx_unsupported(const char *why) {
+    SKLOG("shader effects off: %s", why);
+    g.fx_supported = 0;
+    g.fx_active = 0;
+    fx_free_targets();
+    fx_free_programs();
+}
+
+static int fx_build(void) {
+    char ao[6144];
+    snprintf(ao, sizeof ao, "#define SAMPLES %d\n%s", g.fx_samples, FX_AO_SRC);
+    g.prog_ao = link_program(ao);
+    g.prog_blur = link_program(FX_BLUR_SRC);
+    g.prog_bright = link_program(FX_BRIGHT_SRC);
+    g.prog_final = link_program(FX_FINAL_SRC);
+    if (!g.prog_ao || !g.prog_blur || !g.prog_bright || !g.prog_final) {
+        fx_free_programs();
+        return 0;
+    }
+    fxu.ao_depth = glGetUniformLocation(g.prog_ao, "uDepth");
+    fxu.ao_frustum = glGetUniformLocation(g.prog_ao, "uFrustum");
+    fxu.ao_nearfar = glGetUniformLocation(g.prog_ao, "uNearFar");
+    fxu.ao_texel = glGetUniformLocation(g.prog_ao, "uTexel");
+    fxu.ao_radius = glGetUniformLocation(g.prog_ao, "uRadius");
+    fxu.ao_strength = glGetUniformLocation(g.prog_ao, "uStrength");
+    fxu.blur_tex = glGetUniformLocation(g.prog_blur, "uTex");
+    fxu.blur_depth = glGetUniformLocation(g.prog_blur, "uDepth");
+    fxu.blur_step = glGetUniformLocation(g.prog_blur, "uStep");
+    fxu.blur_usedepth = glGetUniformLocation(g.prog_blur, "uUseDepth");
+    fxu.blur_nearfar = glGetUniformLocation(g.prog_blur, "uNearFar");
+    fxu.bright_tex = glGetUniformLocation(g.prog_bright, "uTex");
+    fxu.bright_threshold = glGetUniformLocation(g.prog_bright, "uThreshold");
+    fxu.final_scene = glGetUniformLocation(g.prog_final, "uScene");
+    fxu.final_ao = glGetUniformLocation(g.prog_final, "uAoTex");
+    fxu.final_bloom = glGetUniformLocation(g.prog_final, "uBloomTex");
+    fxu.final_use_ao = glGetUniformLocation(g.prog_final, "uAo");
+    fxu.final_bloom_k = glGetUniformLocation(g.prog_final, "uBloom");
+    fxu.final_sat = glGetUniformLocation(g.prog_final, "uSaturation");
+    fxu.final_contrast = glGetUniformLocation(g.prog_final, "uContrast");
+    fxu.final_vignette = glGetUniformLocation(g.prog_final, "uVignette");
+    glUseProgram(g.prog_ao);
+    glUniform1i(fxu.ao_depth, 0);
+    glUseProgram(g.prog_blur);
+    glUniform1i(fxu.blur_tex, 0);
+    glUniform1i(fxu.blur_depth, 1);
+    glUseProgram(g.prog_bright);
+    glUniform1i(fxu.bright_tex, 0);
+    glUseProgram(g.prog_final);
+    glUniform1i(fxu.final_scene, 0);
+    glUniform1i(fxu.final_ao, 1);
+    glUniform1i(fxu.final_bloom, 2);
+    return 1;
+}
+
+static void fx_bind(int unit, GLuint tex) {
+    glActiveTexture(GL_TEXTURE0 + unit);
+    glBindTexture(GL_TEXTURE_2D, tex);
+}
+
+static void fx_target(const target_t *dst, GLuint prog) {
+    glBindFramebuffer(GL_FRAMEBUFFER, dst->fbo);
+    glViewport(0, 0, dst->w, dst->h);
+    glUseProgram(prog);
+}
+
+// One direction of a separable blur from `from` into `to`; the depth-aware kind when `depth` is a texture.
+static void fx_blur(const target_t *from, const target_t *to, GLuint depth, float dx, float dy) {
+    fx_target(to, g.prog_blur);
+    glUniform2f(fxu.blur_step, dx / (float)from->w, dy / (float)from->h);
+    glUniform1f(fxu.blur_usedepth, depth ? 1.0f : 0.0f);
+    glUniform2f(fxu.blur_nearfar, g.frustum[4], g.frustum[5]);
+    fx_bind(1, depth ? depth : from->tex);  // an unused sampler still needs a complete texture
+    fx_bind(0, from->tex);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+// Runs the effects over the finished scene. Returns the texture the present pass should show: the graded result, or the
+// scene itself when there is nothing to do (effects off, no world projection seen yet, or a failure).
+static GLuint run_fx(void) {
+    if (!g.fx_active || !g.have_frustum || !g.scene.dtex || !g.fx_out.fbo) return g.scene.tex;
+    if (!g.fx_built && !fx_build()) {
+        fx_unsupported("the shaders did not compile");
+        return g.scene.tex;
+    }
+    // Occlusion at half size, blurred along both axes with the depth keeping it off silhouettes.
+    fx_target(&g.ao_a, g.prog_ao);
+    glUniform4f(fxu.ao_frustum, g.frustum[0], g.frustum[1], g.frustum[2], g.frustum[3]);
+    glUniform2f(fxu.ao_nearfar, g.frustum[4], g.frustum[5]);
+    glUniform2f(fxu.ao_texel, 1.0f / (float)g.scene.w, 1.0f / (float)g.scene.h);
+    glUniform1f(fxu.ao_radius, FX_AO_RADIUS);
+    glUniform1f(fxu.ao_strength, FX_AO);
+    fx_bind(0, g.scene.dtex);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    fx_blur(&g.ao_a, &g.ao_b, g.scene.dtex, 1.0f, 0.0f);
+    fx_blur(&g.ao_b, &g.ao_a, g.scene.dtex, 0.0f, 1.0f);
+    // The bright parts of the scene, blurred at a quarter of its size.
+    fx_target(&g.bright, g.prog_bright);
+    glUniform1f(fxu.bright_threshold, FX_BLOOM_THRESHOLD);
+    fx_bind(0, g.scene.tex);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    fx_blur(&g.bright, &g.bloom_a, 0, 1.0f, 0.0f);
+    fx_blur(&g.bloom_a, &g.bloom_b, 0, 0.0f, 1.0f);
+    fx_blur(&g.bloom_b, &g.bloom_a, 0, 1.0f, 0.0f);
+    fx_blur(&g.bloom_a, &g.bloom_b, 0, 0.0f, 1.0f);
+    // Everything together, at the scene's size.
+    fx_target(&g.fx_out, g.prog_final);
+    glUniform1f(fxu.final_use_ao, 1.0f);
+    glUniform1f(fxu.final_bloom_k, FX_BLOOM);
+    glUniform1f(fxu.final_sat, FX_SATURATION);
+    glUniform1f(fxu.final_contrast, FX_CONTRAST);
+    glUniform1f(fxu.final_vignette, FX_VIGNETTE);
+    fx_bind(2, g.bloom_b.tex);
+    fx_bind(1, g.ao_a.tex);
+    fx_bind(0, g.scene.tex);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glActiveTexture(GL_TEXTURE0);
+    if (drain_errors("effects")) {
+        fx_unsupported("a GL error in the effect passes");
+        return g.scene.tex;
+    }
+    return g.fx_out.tex;
+}
+
 int skgfx_present(unsigned window_fbo, int nw, int nh) {
     atomic_fetch_add(&frame_count, 1);
     if (!g.ready || !g.engaged || nw <= 0 || nh <= 0) return 0;
@@ -609,12 +1021,17 @@ int skgfx_present(unsigned window_fbo, int nw, int nh) {
     for (int i = 0; i < s.max_attribs; i++) {
         if (i == 0) glEnableVertexAttribArray(0); else glDisableVertexAttribArray(i);
     }
+    // The shader effects over the scene (they bind their own targets, so the window is bound again after them).
+    GLuint source = run_fx();
+    glBindFramebuffer(GL_FRAMEBUFFER, window_fbo);
+    glViewport(0, 0, nw, nh);
+    glActiveTexture(GL_TEXTURE0);
     // Scene -> window, sharpened when asked (a sharpness of 0 is a plain copy).
     glDisable(GL_BLEND);
     glUseProgram(g.prog_cas);
     glUniform2f(g.cas_texel, 1.0f / (float)g.scene.w, 1.0f / (float)g.scene.h);
     glUniform1f(g.cas_sharp, (float)atomic_load(&cfg_sharp_pm) / 1000.0f);
-    draw_quad(g.prog_cas, g.scene.tex);
+    draw_quad(g.prog_cas, source);
     // The HUD layer over it, premultiplied.
     if (g.ui_active) {
         glEnable(GL_BLEND);
@@ -688,6 +1105,18 @@ int skgfx_init(void *h) {
     const char *ext = (const char *)glGetString(GL_EXTENSIONS);
     const char *ver = (const char *)glGetString(GL_VERSION);
     g.packed_ds = (ext && strstr(ext, "GL_OES_packed_depth_stencil")) || (ver && strstr(ver, "OpenGL ES 3"));
+    // The shader effects need: the scene's depth as a texture (ES 3, or OES_depth_texture with packed depth-stencil), highp
+    // in fragment shaders, and gl4es' matrix getter for the world's projection.
+    {
+        int es3 = ver && strstr(ver, "OpenGL ES 3");
+        int depth_tex = es3 || (ext && strstr(ext, "GL_OES_depth_texture") && strstr(ext, "GL_OES_packed_depth_stencil"));
+        GLint range[2] = { 0, 0 }, precision = 0;
+        glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER, GL_HIGH_FLOAT, range, &precision);
+        g.glGetFloatv_gl4es = (void (*)(GLenum, GLfloat *))gl4es_sym(h, "glGetFloatv");
+        g.fx_samples = 8;
+        g.fx_supported = depth_tex && g.packed_ds && precision > 0 && g.glGetFloatv_gl4es != NULL;
+        clear_pending_errors();
+    }
     GLint prev_prog = 0, prev_buf = 0;
     glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
     glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_buf);
@@ -725,6 +1154,6 @@ int skgfx_init(void *h) {
     g.hooks->scissor = h_scissor;
     g.hooks->blendfunc = h_blendfunc;
     g.ready = 1;
-    SKLOG("ready (packed depth-stencil %d)", g.packed_ds);
+    SKLOG("ready (packed depth-stencil %d, shader effects %s)", g.packed_ds, g.fx_supported ? "available" : "not available");
     return 1;
 }

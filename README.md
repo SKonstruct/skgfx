@@ -7,8 +7,11 @@ sharpening, a sharp HUD layer, an FPS counter and (experimental) frame generatio
 
 ## Layout
 
-- `mobile/`: `skgfx.c` and `skgfx.h`, the present pass used by the Android and iOS apps (OpenGL ES through gl4es).
-  This is the single source for both apps.
+- `mobile/`: `skgfx.c` and `skgfx.h`, the present pass used by the Android and iOS apps (OpenGL ES through gl4es): render
+  scale, sharpening, the Sharp HUD layer and the shader effects (`skgfx_set_fx`: ambient occlusion, bloom and colour grading
+  in GLSL ES 1.00, the desktop agent's look with 8 occlusion samples and a quarter-size bloom; they need ES 3 or the depth
+  texture extensions and are off without them). This is the single source for both apps. `mobile/tools/validate_shaders.py`
+  compiles the embedded shaders with glslangValidator.
 - `desktop/`: the Java agent for desktop Spiral Knights (see below). An independent Maven project.
 
 ## Desktop agent

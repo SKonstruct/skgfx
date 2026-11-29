@@ -18,6 +18,11 @@ extern "C" {
 // scene's share of the window size (0.25..1); sharpen 0..1; hud = Sharp HUD.
 void skgfx_set_config(int enabled, float scale, float sharpen, int hud);
 
+// Any thread. Shader effects (ambient occlusion, bloom, colour grading on the 3D scene): on or off. Turning them on also
+// engages the offscreen path (skgfx_set_config's enabled need not be set), and they need ES 3 or the depth-texture
+// extensions; without them this does nothing.
+void skgfx_set_fx(int on);
+
 // The size the game should believe its window is, for a native window of nw x nh. With the offscreen
 // path off the platform reports its own surface size, so this returns the input unchanged. Any thread.
 void skgfx_believed_size(int nw, int nh, int *bw, int *bh);

@@ -95,8 +95,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install the OpenGL ES headers
-        run: sudo apt-get update && sudo apt-get install -y libgles2-mesa-dev
+      - name: Install the OpenGL ES headers and the reference GLSL compiler
+        run: sudo apt-get update && sudo apt-get install -y libgles2-mesa-dev glslang-tools
 
       - name: Compile (gnu11, because clock_gettime and CLOCK_MONOTONIC are POSIX)
         run: |
@@ -104,6 +104,9 @@ jobs:
             echo "== $cc"
             $cc -std=gnu11 -Wall -Wextra -fsyntax-only -I mobile mobile/skgfx.c
           done
+
+      - name: Compile the embedded GLSL ES shaders with glslangValidator
+        run: python3 mobile/tools/validate_shaders.py
 
   mobile-ios:
     name: mobile (iOS SDK)
