@@ -296,6 +296,9 @@ static GLuint link_program(const char *frag) {
 
 #define FX_PRECISION \
     "precision highp float;\n"
+// The shaders that never read depth (bright pass, final grade) need no more than mediump: cheaper on mobile GPUs.
+#define FX_PRECISION_MED \
+    "precision mediump float;\n"
 
 // Window depth to a view-space position, from the glFrustum parameters of the world's projection.
 #define FX_VIEW \
@@ -358,7 +361,7 @@ static const char *FX_AO_SRC =
     "  gl_FragColor = vec4(ao, ao, ao, 1.0);\n"
     "}\n";
 
-// Seven-tap blur along one axis; with depth, taps across a depth edge are dropped so occlusion does not bleed.
+// Five-tap blur along one axis (a nine-tap Gaussian through linear filtering); with depth, taps across a depth edge are dropped so occlusion does not bleed.
 static const char *FX_BLUR_SRC =
     FX_PRECISION
     "uniform sampler2D uTex;\n"
@@ -372,10 +375,10 @@ static const char *FX_BLUR_SRC =
     "  float cd = uUseDepth > 0.5 ? linearZ(texture2D(uDepth, uv).r) : 0.0;\n"
     "  vec4 sum = texture2D(uTex, uv) * 0.2270;\n"
     "  float wsum = 0.2270;\n"
-    "  for (int i = 1; i <= 3; i++) {\n"
-    "    float w = i == 1 ? 0.1946 : (i == 2 ? 0.1216 : 0.0541);\n"
+    "  for (int i = 1; i <= 2; i++) {\n"
+    "    float w = i == 1 ? 0.3162 : 0.0703;\n"
     "    for (int s = -1; s <= 1; s += 2) {\n"
-    "      vec2 o = uv + uStep * float(i) * float(s) * 1.5;\n"
+    "      vec2 o = uv + uStep * (i == 1 ? 1.3846 : 3.2308) * float(s);\n"
     "      float k = w;\n"
     "      if (uUseDepth > 0.5) k *= 1.0 - smoothstep(0.1, 0.6, abs(linearZ(texture2D(uDepth, o).r) - cd) / max(cd * 0.05, 0.05));\n"
     "      sum += texture2D(uTex, o) * k;\n"
@@ -386,7 +389,7 @@ static const char *FX_BLUR_SRC =
     "}\n";
 
 static const char *FX_BRIGHT_SRC =
-    FX_PRECISION
+    FX_PRECISION_MED
     "uniform sampler2D uTex;\n"
     "uniform float uThreshold;\n"
     "varying vec2 vUv;\n"
@@ -400,7 +403,7 @@ static const char *FX_BRIGHT_SRC =
 // Occlusion darkens, bloom adds, then grading on luminance only so hues do not shift: contrast about mid grey, saturation
 // along the line through grey, a soft shoulder so highlights approach white without clipping, and a vignette.
 static const char *FX_FINAL_SRC =
-    FX_PRECISION
+    FX_PRECISION_MED
     "uniform sampler2D uScene;\n"
     "uniform sampler2D uAoTex;\n"
     "uniform sampler2D uBloomTex;\n"
@@ -1045,11 +1048,12 @@ static void fx_note_no_frustum(void) {
 
 // Frames in a row in which the effects were wanted but the HUD start was not found (a 3D scene is drawn, the game then
 // switches to a full-window orthographic pass; neither was seen).
+static int fx_idle_frames;
 static void fx_note_idle(void) {
-    static int idle, noted;
-    if (noted || ++idle < 180) return;
+    static int noted;
+    if (noted || ++fx_idle_frames < 180) return;
     noted = 1;
-    SKLOG("shader effects on, but no HUD start was found in %d frames (last frame: %d depth-tested draws): idle", idle, g.world_draws);
+    SKLOG("shader effects on, but no HUD start was found in %d frames (last frame: %d depth-tested draws): idle", fx_idle_frames, g.world_draws);
 }
 
 // The scene is complete (the game starts its HUD): run the effects over it and write the result back into the scene's
@@ -1094,7 +1098,8 @@ int skgfx_present(unsigned window_fbo, int nw, int nh) {
     // The shader effects over the scene (they bind their own targets, so the window is bound again after them). Without
     // a HUD layer they already ran at the HUD start and the scene holds the result.
     GLuint source = (g.hud_eff && !g.fx_done) ? run_fx() : g.scene.tex;
-    if (g.fx_active && !g.hud_eff && !g.fx_done) fx_note_idle();
+    if (g.fx_done) fx_idle_frames = 0;  // a frame with a HUD start: the idle count is of frames in a row
+    else if (g.fx_active && !g.hud_eff) fx_note_idle();
     glBindFramebuffer(GL_FRAMEBUFFER, window_fbo);
     glViewport(0, 0, nw, nh);
     glActiveTexture(GL_TEXTURE0);
@@ -1186,7 +1191,7 @@ int skgfx_init(void *h) {
         GLint range[2] = { 0, 0 }, precision = 0;
         glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER, GL_HIGH_FLOAT, range, &precision);
         g.glGetFloatv_gl4es = (void (*)(GLenum, GLfloat *))gl4es_sym(h, "glGetFloatv");
-        g.fx_samples = 8;
+        g.fx_samples = 6;
         g.fx_supported = depth_tex && g.packed_ds && precision > 0 && g.glGetFloatv_gl4es != NULL;
         clear_pending_errors();
     }

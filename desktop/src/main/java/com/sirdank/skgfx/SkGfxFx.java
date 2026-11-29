@@ -115,18 +115,18 @@ final class SkGfxFx
       if (ao > 0f) {
         pass(aoA, aoProgram, depthTexture);
         float[] f = {(float) frustum[0], (float) frustum[1], (float) frustum[2], (float) frustum[3]};
-        glUniform4f(glGetUniformLocation(aoProgram, "uFrustum"), f[0], f[1], f[2], f[3]);
-        glUniform2f(glGetUniformLocation(aoProgram, "uNearFar"), (float) frustum[4], (float) frustum[5]);
-        glUniform2f(glGetUniformLocation(aoProgram, "uTexel"), 1f / aoA.width, 1f / aoA.height);
-        glUniform1f(glGetUniformLocation(aoProgram, "uRadius"), aoRadius);
-        glUniform1f(glGetUniformLocation(aoProgram, "uStrength"), ao);
+        glUniform4f(loc(aoProgram, "uFrustum"), f[0], f[1], f[2], f[3]);
+        glUniform2f(loc(aoProgram, "uNearFar"), (float) frustum[4], (float) frustum[5]);
+        glUniform2f(loc(aoProgram, "uTexel"), 1f / aoA.width, 1f / aoA.height);
+        glUniform1f(loc(aoProgram, "uRadius"), aoRadius);
+        glUniform1f(loc(aoProgram, "uStrength"), ao);
         SkGfxPipeline.drawFullScreenQuad();
         blur(aoA, aoB, depthTexture, frustum, 1f, 0f);
         blur(aoB, aoA, depthTexture, frustum, 0f, 1f);
       }
       if (bloom > 0f) {
         pass(brightT, brightProgram, copy.texture);
-        glUniform1f(glGetUniformLocation(brightProgram, "uThreshold"), threshold);
+        glUniform1f(loc(brightProgram, "uThreshold"), threshold);
         SkGfxPipeline.drawFullScreenQuad();
         blur(brightT, bloomA, 0, frustum, 1f, 0f);
         blur(bloomA, bloomB, 0, frustum, 0f, 1f);
@@ -144,11 +144,11 @@ final class SkGfxFx
       glBindTexture(GL_TEXTURE_2D, ao > 0f ? aoA.texture : copy.texture);
       glActiveTexture(GL_TEXTURE2);
       glBindTexture(GL_TEXTURE_2D, bloom > 0f ? bloomB.texture : copy.texture);
-      glUniform1f(glGetUniformLocation(finalProgram, "uAo"), ao > 0f ? 1f : 0f);
-      glUniform1f(glGetUniformLocation(finalProgram, "uBloom"), bloom > 0f ? bloom : 0f);
-      glUniform1f(glGetUniformLocation(finalProgram, "uSaturation"), saturation);
-      glUniform1f(glGetUniformLocation(finalProgram, "uContrast"), contrast);
-      glUniform1f(glGetUniformLocation(finalProgram, "uVignette"), vignette);
+      glUniform1f(loc(finalProgram, "uAo"), ao > 0f ? 1f : 0f);
+      glUniform1f(loc(finalProgram, "uBloom"), bloom > 0f ? bloom : 0f);
+      glUniform1f(loc(finalProgram, "uSaturation"), saturation);
+      glUniform1f(loc(finalProgram, "uContrast"), contrast);
+      glUniform1f(loc(finalProgram, "uVignette"), vignette);
       SkGfxPipeline.drawFullScreenQuad();
     } finally {
       glActiveTexture(GL_TEXTURE0);
@@ -167,8 +167,8 @@ final class SkGfxFx
     glUseProgram(program);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, input);
-    if (program == aoProgram) glUniform1i(glGetUniformLocation(program, "uDepth"), 0);
-    if (program == brightProgram) glUniform1i(glGetUniformLocation(program, "uTex"), 0);
+    if (program == aoProgram) glUniform1i(loc(program, "uDepth"), 0);
+    if (program == brightProgram) glUniform1i(loc(program, "uTex"), 0);
   }
 
   /** One direction of a separable blur from {@code from} into {@code to}; the depth-aware kind when depth is given. */
@@ -177,16 +177,25 @@ final class SkGfxFx
     glBindFramebuffer(GL_FRAMEBUFFER, to.framebuffer);
     glViewport(0, 0, to.width, to.height);
     glUseProgram(blurProgram);
-    glUniform1i(glGetUniformLocation(blurProgram, "uTex"), 0);
-    glUniform1i(glGetUniformLocation(blurProgram, "uDepth"), 1);
-    glUniform2f(glGetUniformLocation(blurProgram, "uStep"), dx / from.width, dy / from.height);
-    glUniform1f(glGetUniformLocation(blurProgram, "uUseDepth"), depth != 0 ? 1f : 0f);
-    glUniform2f(glGetUniformLocation(blurProgram, "uNearFar"), (float) frustum[4], (float) frustum[5]);
+    glUniform1i(loc(blurProgram, "uTex"), 0);
+    glUniform1i(loc(blurProgram, "uDepth"), 1);
+    glUniform2f(loc(blurProgram, "uStep"), dx / from.width, dy / from.height);
+    glUniform1f(loc(blurProgram, "uUseDepth"), depth != 0 ? 1f : 0f);
+    glUniform2f(loc(blurProgram, "uNearFar"), (float) frustum[4], (float) frustum[5]);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, depth != 0 ? depth : from.texture); // an unused sampler still needs a complete texture
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, from.texture);
     SkGfxPipeline.drawFullScreenQuad();
+  }
+
+  /** Uniform locations by program and name: asking the driver for one every frame is a call per uniform for nothing. */
+  private final java.util.Map<Integer, java.util.Map<String, Integer>> locations = new java.util.HashMap<>();
+
+  private int loc (int program, String name)
+  {
+    return locations.computeIfAbsent(program, p -> new java.util.HashMap<>())
+      .computeIfAbsent(name, n -> glGetUniformLocation(program, n));
   }
 
   private void ensure (int w, int h)
@@ -208,9 +217,9 @@ final class SkGfxFx
       brightProgram = SkGfxPipeline.program(SkGfxPipeline.VERTEX_SOURCE, BRIGHT_SOURCE);
       finalProgram = SkGfxPipeline.program(SkGfxPipeline.VERTEX_SOURCE, FINAL_SOURCE);
       glUseProgram(finalProgram);
-      glUniform1i(glGetUniformLocation(finalProgram, "uScene"), 0);
-      glUniform1i(glGetUniformLocation(finalProgram, "uAoTex"), 1);
-      glUniform1i(glGetUniformLocation(finalProgram, "uBloomTex"), 2);
+      glUniform1i(loc(finalProgram, "uScene"), 0);
+      glUniform1i(loc(finalProgram, "uAoTex"), 1);
+      glUniform1i(loc(finalProgram, "uBloomTex"), 2);
     }
   }
 
