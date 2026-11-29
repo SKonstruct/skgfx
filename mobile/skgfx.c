@@ -144,11 +144,12 @@ static struct {
     float fx, fy;     // scene size / window size, for scaling the game's viewport and scissor
     target_t scene, ui;
     // Shader effects: supported by this GL, the projection of the world pass, and the passes' targets and programs.
-    int fx_supported, fx_built, fx_samples, fx_active;
+    int fx_supported, fx_built, fx_samples, fx_active, fx_es3;
     int fx_done;       // the chain already ran on this frame's scene (at the HUD start, when there is no HUD layer)
     int have_frustum;
     float frustum[6];
-    target_t fx_out, ao_a, ao_b, bright, bloom_a, bloom_b;
+    target_t fx_out, fx_raw, ao_a, ao_b, bright, bloom_a, bloom_b;
+    int fx_wrote_back;  // the graded picture replaced the scene's colour this frame: fx_raw holds what to put back
     GLuint prog_ao, prog_blur, prog_bright, prog_final;
     void (*glGetFloatv_gl4es)(GLenum, GLfloat *);
     GLuint prog_cas, prog_copy, vbo;
@@ -389,7 +390,7 @@ static const char *FX_BLUR_SRC =
     "}\n";
 
 static const char *FX_BRIGHT_SRC =
-    FX_PRECISION_MED
+    FX_PRECISION
     "uniform sampler2D uTex;\n"
     "uniform float uThreshold;\n"
     "varying vec2 vUv;\n"
@@ -403,7 +404,7 @@ static const char *FX_BRIGHT_SRC =
 // Occlusion darkens, bloom adds, then grading on luminance only so hues do not shift: contrast about mid grey, saturation
 // along the line through grey, a soft shoulder so highlights approach white without clipping, and a vignette.
 static const char *FX_FINAL_SRC =
-    FX_PRECISION_MED
+    FX_PRECISION
     "uniform sampler2D uScene;\n"
     "uniform sampler2D uAoTex;\n"
     "uniform sampler2D uBloomTex;\n"
@@ -486,7 +487,9 @@ static int target_resize(target_t *t, int w, int h, int kind) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_STENCIL_OES, w, h, 0, GL_DEPTH_STENCIL_OES, GL_UNSIGNED_INT_24_8_OES, NULL);
+        // ES 3 wants the sized format for a depth-stencil texture; the ES 2 extension only knows the unsized one.
+        glTexImage2D(GL_TEXTURE_2D, 0, g.fx_es3 ? GL_DEPTH24_STENCIL8_OES : GL_DEPTH_STENCIL_OES, w, h, 0,
+                     GL_DEPTH_STENCIL_OES, GL_UNSIGNED_INT_24_8_OES, NULL);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, t->dtex, 0);
@@ -734,6 +737,7 @@ static void reconfigure(unsigned window_fbo, int nw, int nh) {
         int bw = sw / 4 < 1 ? 1 : sw / 4, bh = sh / 4 < 1 ? 1 : sh / 4;
         int ok = 1;
         if (g.fx_out.w != sw || g.fx_out.h != sh) ok = ok && target_resize(&g.fx_out, sw, sh, TARGET_COLOR);
+        if (g.fx_raw.w != sw || g.fx_raw.h != sh) ok = ok && target_resize(&g.fx_raw, sw, sh, TARGET_COLOR);
         if (g.ao_a.w != aw || g.ao_a.h != ah) ok = ok && target_resize(&g.ao_a, aw, ah, TARGET_COLOR);
         if (g.ao_b.w != aw || g.ao_b.h != ah) ok = ok && target_resize(&g.ao_b, aw, ah, TARGET_COLOR);
         if (g.bright.w != bw || g.bright.h != bh) ok = ok && target_resize(&g.bright, bw, bh, TARGET_COLOR);
@@ -887,6 +891,8 @@ static void draw_quad(GLuint prog, GLuint tex) {
 // --- the effect passes ------------------------------------------------------------------------
 static void fx_free_targets(void) {
     target_free(&g.fx_out);
+    target_free(&g.fx_raw);
+    g.fx_wrote_back = 0;
     target_free(&g.ao_a);
     target_free(&g.ao_b);
     target_free(&g.bright);
@@ -1068,6 +1074,17 @@ static void fx_in_scene(void) {
     memset(&s, 0, sizeof s);
     save_state(&s);
     fullscreen_setup(&s);
+    // The game does not redraw every pixel every frame (a loading screen, areas it leaves alone): what it leaves in the
+    // scene is the next frame's starting point. Writing the graded picture back would feed it through the grade again and
+    // again until it is black or pure primaries, so the raw scene is kept and put back after the present.
+    if (g.fx_raw.fbo) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindFramebuffer(GL_FRAMEBUFFER, g.fx_raw.fbo);
+        glViewport(0, 0, g.fx_raw.w, g.fx_raw.h);
+        glDisable(GL_BLEND);
+        glUseProgram(g.prog_copy);
+        draw_quad(g.prog_copy, g.scene.tex);
+    }
     GLuint out = run_fx();
     if (out != g.scene.tex) {
         glBindFramebuffer(GL_FRAMEBUFFER, g.scene.fbo);
@@ -1075,6 +1092,7 @@ static void fx_in_scene(void) {
         glDisable(GL_BLEND);
         glUseProgram(g.prog_copy);
         draw_quad(g.prog_copy, out);
+        g.fx_wrote_back = g.fx_raw.fbo != 0;
     }
     restore_state(&s);
     drain_errors("effects at the HUD start");
@@ -1115,6 +1133,13 @@ int skgfx_present(unsigned window_fbo, int nw, int nh) {
         glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
         glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         draw_quad(g.prog_copy, g.ui.tex);
+    }
+    if (g.fx_wrote_back) {  // the next frame starts from the raw scene, not the graded one
+        g.fx_wrote_back = 0;
+        glDisable(GL_BLEND);
+        glBindFramebuffer(GL_FRAMEBUFFER, g.scene.fbo);
+        glViewport(0, 0, g.scene.w, g.scene.h);
+        draw_quad(g.prog_copy, g.fx_raw.tex);
     }
     restore_state(&s);
     drain_errors("present");
@@ -1192,6 +1217,7 @@ int skgfx_init(void *h) {
         glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER, GL_HIGH_FLOAT, range, &precision);
         g.glGetFloatv_gl4es = (void (*)(GLenum, GLfloat *))gl4es_sym(h, "glGetFloatv");
         g.fx_samples = 6;
+        g.fx_es3 = es3;
         g.fx_supported = depth_tex && g.packed_ds && precision > 0 && g.glGetFloatv_gl4es != NULL;
         clear_pending_errors();
     }
