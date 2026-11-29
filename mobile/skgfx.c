@@ -77,11 +77,10 @@ static int scaled_dim(int n, int pm) {
 // The offscreen path is wanted for scale, sharpening, Sharp HUD or the shader effects.
 static int cfg_wanted(void) { return atomic_load(&cfg_enabled) || atomic_load(&cfg_fx); }
 
-// The HUD gets its own layer when Sharp HUD is on and the scene is smaller than the window, and always with the shader
-// effects (they must not touch the HUD).
+// The HUD gets its own full-resolution layer only when Sharp HUD is on and the scene is smaller than the window. The
+// shader effects never change this (nor the size the game is told): see skgfx_believed_size in skgfx.h.
 static int hud_effective(int nw, int nh) {
     int pm = atomic_load(&cfg_scale_pm);
-    if (atomic_load(&cfg_fx)) return 1;
     return atomic_load(&cfg_hud) && (scaled_dim(nw, pm) != nw || scaled_dim(nh, pm) != nh);
 }
 
@@ -146,6 +145,7 @@ static struct {
     target_t scene, ui;
     // Shader effects: supported by this GL, the projection of the world pass, and the passes' targets and programs.
     int fx_supported, fx_built, fx_samples, fx_active;
+    int fx_done;       // the chain already ran on this frame's scene (at the HUD start, when there is no HUD layer)
     int have_frustum;
     float frustum[6];
     target_t fx_out, ao_a, ao_b, bright, bloom_a, bloom_b;
@@ -171,6 +171,9 @@ static struct {
 // Defined with the effect passes below; the disengage and reconfigure code above them needs them.
 static void fx_free_targets(void);
 static void fx_unsupported(const char *why);
+static void fx_in_scene(void);
+static void fx_note_no_frustum(void);
+static void fx_note_idle(void);
 
 static int drain_errors(const char *where) {
     int n = 0;
@@ -627,11 +630,21 @@ static void begin_ui(void) {
 }
 
 static void h_ortho(double l, double r, double b, double t, int on_default) {
-    if (!g.engaged || !g.hud_eff || g.hud_broken || g.ui_active || !on_default) return;
+    if (!g.engaged || g.ui_active || !on_default) return;
     if (g.world_draws < MIN_WORLD_DRAWS) return;
     double w = r - l, h = t - b;
-    if (w < g.nw - 1.5 || w > g.nw + 1.5 || h < g.nh - 1.5 || h > g.nh + 1.5) return;
-    begin_ui();
+    if (g.hud_eff) {
+        // Sharp HUD: the HUD goes to its own layer at the window's real size.
+        if (g.hud_broken) return;
+        if (w < g.nw - 1.5 || w > g.nw + 1.5 || h < g.nh - 1.5 || h > g.nh + 1.5) return;
+        begin_ui();
+        return;
+    }
+    // No HUD layer: the game lays out at the scene's size and draws the HUD into the scene. With the shader effects the
+    // chain runs on the finished scene right here, before the HUD, and the HUD then keeps drawing over the result.
+    if (!g.fx_active || g.fx_done) return;
+    if (w < g.scene.w - 1.5 || w > g.scene.w + 1.5 || h < g.scene.h - 1.5 || h > g.scene.h + 1.5) return;
+    fx_in_scene();
 }
 
 // --- engaging and resizing --------------------------------------------------------------------
@@ -846,6 +859,22 @@ static double ms_since(const struct timespec *t0) {
     return (double)(t1.tv_sec - t0->tv_sec) * 1e3 + (double)(t1.tv_nsec - t0->tv_nsec) / 1e6;
 }
 
+// The state every full-screen pass of ours needs: no scissor, depth, stencil, cull or polygon offset, all colour channels
+// writable, and our quad as vertex attribute 0 with every other attribute off. The caller binds a framebuffer and viewport.
+static void fullscreen_setup(const saved_t *s) {
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (const void *)0);
+    for (int i = 0; i < s->max_attribs; i++) {
+        if (i == 0) glEnableVertexAttribArray(0); else glDisableVertexAttribArray(i);
+    }
+}
+
 static void draw_quad(GLuint prog, GLuint tex) {
     glUseProgram(prog);
     glBindTexture(GL_TEXTURE_2D, tex);
@@ -952,7 +981,17 @@ static void fx_blur(const target_t *from, const target_t *to, GLuint depth, floa
 // Runs the effects over the finished scene. Returns the texture the present pass should show: the graded result, or the
 // scene itself when there is nothing to do (effects off, no world projection seen yet, or a failure).
 static GLuint run_fx(void) {
-    if (!g.fx_active || !g.have_frustum || !g.scene.dtex || !g.fx_out.fbo) return g.scene.tex;
+    if (!g.fx_active || !g.scene.dtex || !g.fx_out.fbo) return g.scene.tex;
+    if (!g.have_frustum) {
+        fx_note_no_frustum();
+        return g.scene.tex;
+    }
+    static int announced;
+    if (!announced) {
+        announced = 1;
+        SKLOG("shader effects: the chain runs (scene %dx%d, projection near %.4f far %.1f, HUD layer %d)", g.scene.w,
+              g.scene.h, g.frustum[4], g.frustum[5], g.hud_eff);
+    }
     if (!g.fx_built && !fx_build()) {
         fx_unsupported("the shaders did not compile");
         return g.scene.tex;
@@ -996,6 +1035,47 @@ static GLuint run_fx(void) {
     return g.fx_out.tex;
 }
 
+// --- the effects without a HUD layer ----------------------------------------------------------
+static void fx_note_no_frustum(void) {
+    static int noted;
+    if (noted) return;
+    noted = 1;
+    SKLOG("shader effects on, but the world's projection has not been seen (%d depth-tested draws so far): idle", g.world_draws);
+}
+
+// Frames in a row in which the effects were wanted but the HUD start was not found (a 3D scene is drawn, the game then
+// switches to a full-window orthographic pass; neither was seen).
+static void fx_note_idle(void) {
+    static int idle, noted;
+    if (noted || ++idle < 180) return;
+    noted = 1;
+    SKLOG("shader effects on, but no HUD start was found in %d frames (last frame: %d depth-tested draws): idle", idle, g.world_draws);
+}
+
+// The scene is complete (the game starts its HUD): run the effects over it and write the result back into the scene's
+// colour, so the HUD then draws over the graded picture and the present pass shows the scene as it is.
+static void fx_in_scene(void) {
+    g.fx_done = 1;  // once per frame, whatever happens below
+    if (!g.have_frustum) {
+        fx_note_no_frustum();
+        return;
+    }
+    saved_t s;
+    memset(&s, 0, sizeof s);
+    save_state(&s);
+    fullscreen_setup(&s);
+    GLuint out = run_fx();
+    if (out != g.scene.tex) {
+        glBindFramebuffer(GL_FRAMEBUFFER, g.scene.fbo);
+        glViewport(0, 0, g.scene.w, g.scene.h);
+        glDisable(GL_BLEND);
+        glUseProgram(g.prog_copy);
+        draw_quad(g.prog_copy, out);
+    }
+    restore_state(&s);
+    drain_errors("effects at the HUD start");
+}
+
 int skgfx_present(unsigned window_fbo, int nw, int nh) {
     atomic_fetch_add(&frame_count, 1);
     if (!g.ready || !g.engaged || nw <= 0 || nh <= 0) return 0;
@@ -1010,19 +1090,11 @@ int skgfx_present(unsigned window_fbo, int nw, int nh) {
     save_state(&s);
     glBindFramebuffer(GL_FRAMEBUFFER, window_fbo);
     glViewport(0, 0, nw, nh);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_STENCIL_TEST);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_POLYGON_OFFSET_FILL);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (const void *)0);
-    for (int i = 0; i < s.max_attribs; i++) {
-        if (i == 0) glEnableVertexAttribArray(0); else glDisableVertexAttribArray(i);
-    }
-    // The shader effects over the scene (they bind their own targets, so the window is bound again after them).
-    GLuint source = run_fx();
+    fullscreen_setup(&s);
+    // The shader effects over the scene (they bind their own targets, so the window is bound again after them). Without
+    // a HUD layer they already ran at the HUD start and the scene holds the result.
+    GLuint source = (g.hud_eff && !g.fx_done) ? run_fx() : g.scene.tex;
+    if (g.fx_active && !g.hud_eff && !g.fx_done) fx_note_idle();
     glBindFramebuffer(GL_FRAMEBUFFER, window_fbo);
     glViewport(0, 0, nw, nh);
     glActiveTexture(GL_TEXTURE0);
@@ -1059,6 +1131,7 @@ int skgfx_present(unsigned window_fbo, int nw, int nh) {
 void skgfx_after_swap(unsigned window_fbo, int nw, int nh) {
     if (!g.ready) return;
     int was_ui = g.ui_active;
+    g.fx_done = 0;
     int was_engaged = g.engaged, was_hud = g.hud_eff;
     float was_fx = g.fx, was_fy = g.fy;
     g.world_draws = 0;

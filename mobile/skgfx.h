@@ -25,6 +25,15 @@ void skgfx_set_fx(int on);
 
 // The size the game should believe its window is, for a native window of nw x nh. With the offscreen
 // path off the platform reports its own surface size, so this returns the input unchanged. Any thread.
+//
+// THE SIZE RULE (the apps mirror it: Android GfxSettings.gameSize/usesOffscreen, iOS SKGfxSettings.h). It depends ONLY on
+// the Resolution scale and Sharp HUD, never on the shader effects:
+//   - the offscreen path is on when sharpening > 0, or Sharp HUD is on and scale < 1, or the shader effects are on;
+//   - the game believes the window is nw x nh when Sharp HUD is on and scale < 1 (the HUD gets its own full-size layer),
+//     otherwise round(scale * nw) x round(scale * nh) (scene and HUD at the scene's size; scale 1 is the window itself).
+// The effects only decide WHERE the chain runs: with a HUD layer, at present time on the scene target; without one, once
+// per frame at the HUD start (the first full-window glOrtho after 20 depth-tested draws), writing the result back into the
+// scene before the game draws the HUD over it. Either way the HUD is never inside the effects.
 void skgfx_believed_size(int nw, int nh, int *bw, int *bh);
 
 // Whether the offscreen path is wanted and has not failed. Any thread.
