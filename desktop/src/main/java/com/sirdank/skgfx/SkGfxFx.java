@@ -9,15 +9,12 @@ import static org.lwjgl.opengl.GL20.*;
 import static org.lwjgl.opengl.GL30.*;
 
 /**
- * Post-processing of the finished 3D scene (before the HUD is laid over it): ambient occlusion from the depth buffer,
- * bloom and colour grading. Fragment shaders only (GLSL 1.20), so it runs on the game's GL 2.1 compatibility context on
- * every desktop platform. Nothing here names a game class: the scene colour and depth come from the offscreen target
- * the pipeline already owns, and the projection from the game's own {@code glFrustum} call, so a game update cannot
- * break it.
+ * Post-processing of the finished 3D scene (before the HUD): ambient occlusion, bloom, grading. Fragment shaders only
+ * (GLSL 1.20) for the game's GL 2.1 compat context on every desktop platform. Nothing names a game class: colour and
+ * depth come from the pipeline's target and the projection from the game's glFrustum call, so updates cannot break it.
  * <p>
- * Per frame: the scene colour is copied aside, occlusion is computed and blurred at half resolution, the bright parts of
- * the scene are blurred into a bloom, and one final pass writes the combined, graded picture back over the scene colour.
- * Render thread only; any failure is the caller's cue to stop using it.
+ * Per frame: copy the scene aside, compute and blur occlusion at half size, blur the bright parts into a bloom, and one
+ * final pass writes the graded picture back over the scene. Render thread only; a failure is the cue to stop using it.
  */
 final class SkGfxFx
 {
@@ -36,7 +33,6 @@ final class SkGfxFx
     aoSamples = new int[] {8, 12, 20}[Math.round(settings.get("aoQuality"))];
   }
 
-  /** A texture and the framebuffer that draws into it. */
   private static final class Target
   {
     final int width, height;
@@ -77,14 +73,12 @@ final class SkGfxFx
   private int aoProgram, blurProgram, brightProgram, finalProgram;
   private int logged;
   private double[] lastFrustum;
-  /** The graded picture replaced the scene colour this frame: {@link #copy} still holds the raw scene to put back. */
+  /** {@link #copy} still holds the raw scene to put back. */
   private boolean wroteBack;
 
   /**
-   * Runs the chain over the scene colour in {@code framebuffer} (single-sample, {@code w x h}), reading
-   * {@code depthTexture}, and leaves the result in the same colour texture (the raw scene stays in a copy; see
-   * {@link #restoreRaw}). {@code frustum} is the world pass's {@code l, r, b, t, near, far}; without one the frame is
-   * left as it is.
+   * Leaves the result in the same colour texture; the raw scene stays in a copy (see {@link #restoreRaw}). Without a
+   * frustum ({@code l, r, b, t, near, far}) the frame is left as it is.
    */
   void apply (int framebuffer, int colorTexture, int depthTexture, int w, int h, double[] frustum)
   {
@@ -110,7 +104,7 @@ final class SkGfxFx
       glColorMask(true, true, true, true);
       ensure(w, h);
 
-      // The scene colour is read by every pass and rewritten by the last one: keep a copy to read.
+      // Every pass reads the scene colour and the last rewrites it: read a copy.
       glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
       glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy.framebuffer);
       glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
@@ -138,7 +132,6 @@ final class SkGfxFx
         blur(bloomA, bloomB, 0, frustum, 0f, 1f);
       }
 
-      // Combine over the scene's own colour texture.
       glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
       glViewport(0, 0, w, h);
       glUseProgram(finalProgram);
@@ -165,11 +158,10 @@ final class SkGfxFx
   }
 
   /**
-   * Call after the frame has been presented. The game does not redraw every pixel every frame (a loading screen, areas
-   * it leaves alone), so what the scene target holds when a frame ends is the next frame's starting point. The graded
-   * picture written over it would go through the grade again and again until it is black or pure primaries: the raw
-   * scene is put back instead. {@code restore} is false when the game draws into a multisampled target, whose resolve
-   * rewrites every pixel anyway. Leaves GL's framebuffer bindings changed: the caller points them at the game's target.
+   * The game does not redraw every pixel each frame (loading screens), so the scene target at frame end is the next
+   * frame's start: leaving the graded picture would regrade until black or pure primaries, so the raw scene is put back.
+   * {@code restore} is false for a multisampled target, whose resolve rewrites every pixel. Leaves framebuffer bindings
+   * changed: the caller points them at the game's target.
    */
   void restoreRaw (int framebuffer, int w, int h, boolean restore)
   {
@@ -188,7 +180,7 @@ final class SkGfxFx
     }
   }
 
-  /** Binds {@code target}, its viewport, the program and the first input texture; the caller sets uniforms and draws. */
+  /** The caller sets uniforms and draws. */
   private void pass (Target target, int program, int input)
   {
     glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
@@ -200,7 +192,7 @@ final class SkGfxFx
     if (program == brightProgram) glUniform1i(loc(program, "uTex"), 0);
   }
 
-  /** One direction of a separable blur from {@code from} into {@code to}; the depth-aware kind when depth is given. */
+  /** Depth-aware when depth is given. */
   private void blur (Target from, Target to, int depth, double[] frustum, float dx, float dy)
   {
     glBindFramebuffer(GL_FRAMEBUFFER, to.framebuffer);
@@ -218,7 +210,7 @@ final class SkGfxFx
     SkGfxPipeline.drawFullScreenQuad();
   }
 
-  /** Uniform locations by program and name: asking the driver for one every frame is a call per uniform for nothing. */
+  /** Cached: asking the driver per uniform per frame is wasted calls. */
   private final java.util.Map<Integer, java.util.Map<String, Integer>> locations = new java.util.HashMap<>();
 
   private int loc (int program, String name)
@@ -260,7 +252,6 @@ final class SkGfxFx
     wroteBack = false;
   }
 
-  /** Frees every GL object (the context is about to go, or fx is being switched off). */
   void release ()
   {
     deleteTargets();
@@ -270,7 +261,7 @@ final class SkGfxFx
     if (finalProgram != 0) { glDeleteProgram(finalProgram); finalProgram = 0; }
   }
 
-  /** Every fragment shader of the chain by name, for one sample count of the occlusion (the shader validation test). */
+  /** For the shader validation test. */
   static java.util.Map<String, String> sources (int aoSamples)
   {
     java.util.Map<String, String> all = new java.util.LinkedHashMap<>();
@@ -281,7 +272,6 @@ final class SkGfxFx
     return all;
   }
 
-  /** Shared by the shaders: window depth to a view-space position, from the glFrustum parameters. */
   private static final String VIEW = """
     uniform vec4 uFrustum;  // left right bottom top at the near plane
     uniform vec2 uNearFar;
@@ -319,7 +309,7 @@ final class SkGfxFx
       vec3 dy = abs(u.z - p.z) < abs(p.z - b.z) ? u - p : p - b;
       vec3 n = normalize(cross(dx, dy));
       if (n.z < 0.0) n = -n;
-      // World radius to a screen radius in uv units, clamped so a close surface does not gather the whole screen.
+      // Clamped so a close surface does not gather the whole screen.
       float uvRadius = uRadius * uNearFar.x / (-p.z) / (uFrustum.y - uFrustum.x);
       uvRadius = clamp(uvRadius, 4.0 * uTexel.x, 0.12);
       float spin = ign(gl_FragCoord.xy) * 6.2831853;
@@ -344,8 +334,8 @@ final class SkGfxFx
     """;
 
   /**
-   * Five-tap blur along one axis (a nine-tap Gaussian through linear filtering); with depth, taps across a depth edge
-   * are dropped so occlusion does not bleed. Depth is only read when it is used.
+   * Five taps act as a nine-tap Gaussian through linear filtering; with depth, taps across an edge are dropped so
+   * occlusion does not bleed.
    */
   private static final String BLUR_SOURCE = """
     #version 120
@@ -374,9 +364,8 @@ final class SkGfxFx
     """;
 
   /**
-   * What glows: the scene's luminance (not its brightest channel, which made every sunlit sandy floor glow) above the
-   * threshold, with a soft knee. Four bilinear taps average the 4x4 block this quarter-size texel stands for, so the
-   * bloom does not shimmer as the camera moves.
+   * Luminance above the threshold with a soft knee (the brightest channel made every sunlit sandy floor glow). Four
+   * bilinear taps average the 4x4 block a quarter-size texel stands for, so the bloom does not shimmer with the camera.
    */
   private static final String BRIGHT_SOURCE = """
     #version 120
@@ -394,10 +383,8 @@ final class SkGfxFx
     """;
 
   /**
-   * Occlusion darkens, bloom fills the dark around bright things (and fades out where the scene is already bright, so
-   * sunlit areas do not wash out), then grading: contrast about mid grey, saturation along the line through grey,
-   * eased off in the highlights so warm sunlit surfaces do not turn neon, and a vignette. A pixel pushed past white is
-   * scaled back by its brightest channel, which keeps its hue.
+   * Bloom fades where the scene is already bright (no wash-out). Saturation is eased off in highlights so sunlit surfaces
+   * do not go neon; a pixel pushed past white is scaled by its brightest channel, keeping its hue.
    */
   private static final String FINAL_SOURCE = """
     #version 120

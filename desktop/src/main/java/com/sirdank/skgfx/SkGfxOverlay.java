@@ -6,15 +6,14 @@ import static org.lwjgl.opengl.GL13.glActiveTexture;
 import static org.lwjgl.opengl.GL20.glUseProgram;
 
 /**
- * The small frame-rate counter at the top middle of the window ("FPS 55/110": the game's frames per second, then what
- * is shown with frame generation). Drawn with immediate-mode quads from a 5x7 pixel font, over whatever framebuffer is
- * bound, so it needs no textures, shaders or fonts and works the same with or without the offscreen pipeline.
+ * The frame-rate counter ("FPS 55/110": game fps, then shown fps with frame generation). Immediate-mode quads from a
+ * 5x7 font over whatever framebuffer is bound: no textures, shaders or fonts, so it works with or without the pipeline.
  */
 final class SkGfxOverlay
 {
   private static final int GLYPH_WIDTH = 5, GLYPH_HEIGHT = 7;
 
-  /** 5x7 glyphs, one string of seven 5-bit rows per character; only what the counter prints. */
+  /** One string of seven 5-bit rows per character; only what the counter prints. */
   private static final String[][] FONT = {
     {"0", "01110", "10001", "10011", "10101", "11001", "10001", "01110"},
     {"1", "00100", "01100", "00100", "00100", "00100", "00100", "01110"},
@@ -33,7 +32,7 @@ final class SkGfxOverlay
     {" ", "00000", "00000", "00000", "00000", "00000", "00000", "00000"},
   };
 
-  /** The rows of each glyph by character, built once: the counter is drawn on every present. */
+  /** Built once: the counter draws on every present. */
   private static final java.util.Map<Character, String[]> GLYPHS = new java.util.HashMap<>();
   private static final String[] BLANK;
 
@@ -44,27 +43,25 @@ final class SkGfxOverlay
 
   private SkGfxOverlay () { }
 
-  /** The rows of a character's glyph (seven 5-character strings, shared: do not modify), or blanks for one the font does not have. */
+  /** Shared: do not modify. Blanks for a character the font lacks. */
   static String[] glyph (char c)
   {
     return GLYPHS.getOrDefault(c, BLANK);
   }
 
-  /** Width of the text in font pixels (a one pixel gap between characters). */
   static int textWidth (String text)
   {
     return text.isEmpty() ? 0 : text.length() * (GLYPH_WIDTH + 1) - 1;
   }
 
-  /** Size of one font pixel on screen for a window of this height: bigger windows get a bigger counter. */
+  /** Bigger windows get a bigger counter. */
   static int cellSize (int windowHeight)
   {
     return Math.max(2, Math.round(windowHeight / 540f));
   }
 
   /**
-   * Draws the text at the top middle of a {@code width} x {@code height} framebuffer. Leaves the game's GL state as it
-   * was (attributes, matrices, matrix mode and program are saved and restored).
+   * Leaves the game's GL state as it was (attributes, matrices, matrix mode and program are saved and restored).
    */
   static void draw (String text, int width, int height, boolean generating)
   {
@@ -94,7 +91,7 @@ final class SkGfxOverlay
       for (int unit = 2; unit >= 0; unit--) {
         glActiveTexture(GL_TEXTURE0 + unit);
         glDisable(GL_TEXTURE_2D);
-        // In the fixed-function pipeline the higher-dimension targets win over 2D when enabled.
+        // Fixed-function: enabled higher-dimension targets win over 2D.
         glDisable(GL_TEXTURE_1D);
         glDisable(org.lwjgl.opengl.GL12.GL_TEXTURE_3D);
         glDisable(org.lwjgl.opengl.GL13.GL_TEXTURE_CUBE_MAP);
@@ -114,8 +111,7 @@ final class SkGfxOverlay
       glBegin(GL_QUADS);
       glColor4f(0f, 0f, 0f, 0.55f);
       quad(left, top - boxHeight, boxWidth, boxHeight);
-      // A dark one-pixel shadow under the glyphs keeps them crisp over any picture; then green while frames are being
-      // generated, white otherwise.
+      // Dark shadow keeps the glyphs crisp over any picture; green while frames are generated, else white.
       for (int pass = 0; pass < 2; pass++) {
         int shift = pass == 0 ? 1 : 0;
         if (pass == 0) glColor4f(0f, 0f, 0f, 0.8f);

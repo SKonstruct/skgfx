@@ -1,21 +1,18 @@
 // SKapsule's graphics present pass. See skgfx.h. The single source for SKapsule (Android) and SKapsule-iOS.
 //
-// The game believes it draws into the window (framebuffer 0). gl4es maps that to a framebuffer we
-// choose (gl4es_skgfx_set_main_framebuffer), so the game lands in our scene target; at swap time one
-// fullscreen draw puts it on the window, sharpened by CAS when asked. With Sharp HUD, the game's HUD
-// pass (found by the same rule on desktop: the first full-window glOrtho after the 3D world) is
-// redirected into a second target at the window's real resolution and composited over the scene.
+// The game believes it draws into the window (framebuffer 0). gl4es maps that to our scene target
+// (gl4es_skgfx_set_main_framebuffer); at swap one fullscreen draw puts it on the window, CAS-sharpened when asked.
+// Sharp HUD redirects the HUD pass (the first full-window glOrtho after the 3D world) into a second target at the
+// window's real resolution, composited over the scene.
 //
-// Shader effects (skgfx_set_fx): ambient occlusion, bloom and colour grading on the 3D scene, before the HUD layer is laid
-// over it. The scene target then keeps its depth as a texture; the world's projection is read from gl4es' own matrix
-// (glGetFloatv(GL_PROJECTION_MATRIX)) while the world is drawn, so nothing of the game is named. The chain is the desktop
-// agent's (SkGfxFx.java) in GLSL ES 1.00, with the values of skgfx-settings.json, but lighter for a phone: 6 occlusion
-// samples, and the bloom at a quarter of the scene's size. Fails open: no depth texture, no highp, a shader that does not
-// compile, or an error leaves the picture as the game drew it.
+// Shader effects (skgfx_set_fx) run on the 3D scene before the HUD layer: the scene target keeps depth as a texture and
+// the world's projection is read from gl4es' matrix, so no game name is needed. The desktop chain (SkGfxFx.java) in
+// GLSL ES 1.00, lighter for a phone: 6 occlusion samples, bloom at a quarter size. Fails open: no depth texture, no
+// highp, a shader that fails to compile, or any error leaves the picture as the game drew it.
 //
-// GL discipline: gl4es caches GL state, so anything it tracks is changed through its own entry points,
-// and everything we change behind its back (our programs, bindings, vertex attribute 0) is restored to
-// exactly what it was. Nothing here draws text: the FPS counter is a native view fed by skgfx_frames().
+// GL discipline: gl4es caches GL state, so what it tracks changes through its entry points and everything else (our
+// programs, bindings, vertex attribute 0) is restored exactly. No text here: the FPS counter is a native view fed by
+// skgfx_frames().
 
 #include "skgfx.h"
 
@@ -60,7 +57,6 @@ typedef struct {
 #define MIN_WORLD_DRAWS 20
 #define MAX_ATTRIBS 16
 
-// --- configuration (any thread) ---------------------------------------------------------------
 static _Atomic int cfg_enabled;
 static _Atomic int cfg_scale_pm = 1000;  // per mille
 static _Atomic int cfg_sharp_pm;         // per mille
@@ -74,7 +70,6 @@ static int scaled_dim(int n, int pm) {
     return v < 1 ? 1 : v;
 }
 
-// The offscreen path is wanted for scale, sharpening, Sharp HUD or the shader effects.
 static int cfg_wanted(void) { return atomic_load(&cfg_enabled) || atomic_load(&cfg_fx); }
 
 // The HUD gets its own full-resolution layer only when Sharp HUD is on and the scene is smaller than the window. The
@@ -123,7 +118,6 @@ uint64_t skgfx_frames(void) { return atomic_load(&frame_count); }
 
 int skgfx_wanted(void) { return cfg_wanted() && !atomic_load(&cfg_failed); }
 
-// --- render-thread state ----------------------------------------------------------------------
 // kind: TARGET_DEPTH_RB (colour and a depth/stencil renderbuffer, what the game draws into), TARGET_COLOR (colour only,
 // for the effect passes) or TARGET_DEPTH_TEX (colour and the depth/stencil as a texture, which the effects sample).
 enum { TARGET_DEPTH_RB, TARGET_COLOR, TARGET_DEPTH_TEX };
@@ -143,7 +137,6 @@ static struct {
     int hud_eff;
     float fx, fy;     // scene size / window size, for scaling the game's viewport and scissor
     target_t scene, ui;
-    // Shader effects: supported by this GL, the projection of the world pass, and the passes' targets and programs.
     int fx_supported, fx_built, fx_samples, fx_active, fx_es3;
     int fx_done;       // the chain already ran on this frame's scene (at the HUD start, when there is no HUD layer)
     int have_frustum;
@@ -197,7 +190,6 @@ static void clear_pending_errors(void) {
     while (glGetError() != GL_NO_ERROR && n < 16) n++;
 }
 
-// --- shaders ----------------------------------------------------------------------------------
 static const char *VERT_SRC =
     "attribute vec2 aPos;\n"
     "varying vec2 vUv;\n"
@@ -285,7 +277,6 @@ static GLuint link_program(const char *frag) {
     return p;
 }
 
-// --- shader effects ---------------------------------------------------------------------------
 // The values of the desktop agent's skgfx-settings.json (keep in step: SkGfxMobileDefaultsTest checks them).
 #define FX_AO 0.8f
 #define FX_AO_RADIUS 0.4f
@@ -301,7 +292,6 @@ static GLuint link_program(const char *frag) {
 #define FX_PRECISION_MED \
     "precision mediump float;\n"
 
-// Window depth to a view-space position, from the glFrustum parameters of the world's projection.
 #define FX_VIEW \
     "uniform vec4 uFrustum;\n" \
     "uniform vec2 uNearFar;\n" \
@@ -317,7 +307,7 @@ static GLuint link_program(const char *frag) {
     "  return vec3(x, y, -z);\n" \
     "}\n"
 
-// Ambient occlusion from the depth buffer, at half the scene's size. SAMPLES is defined in front of it.
+// Half size. SAMPLES is defined in front of it.
 static const char *FX_AO_SRC =
     FX_PRECISION
     "uniform highp sampler2D uDepth;\n"
@@ -362,7 +352,7 @@ static const char *FX_AO_SRC =
     "  gl_FragColor = vec4(ao, ao, ao, 1.0);\n"
     "}\n";
 
-// Five-tap blur along one axis (a nine-tap Gaussian through linear filtering); with depth, taps across a depth edge are dropped so occlusion does not bleed.
+// Five taps act as a nine-tap Gaussian through linear filtering; with depth, taps across an edge are dropped.
 static const char *FX_BLUR_SRC =
     FX_PRECISION
     "uniform sampler2D uTex;\n"
@@ -389,9 +379,8 @@ static const char *FX_BLUR_SRC =
     "  gl_FragColor = sum / wsum;\n"
     "}\n";
 
-// What glows: the scene's luminance (not its brightest channel, which made every sunlit sandy floor glow) above the
-// threshold, with a soft knee. Four bilinear taps average the 4x4 block this quarter-size texel stands for, so the bloom
-// does not shimmer as the camera moves. uOff is one source pixel.
+// Luminance (the brightest channel made every sunlit sandy floor glow) with a soft knee; four bilinear taps average
+// the 4x4 block a quarter-size texel stands for, so the bloom does not shimmer. uOff is one source pixel.
 static const char *FX_BRIGHT_SRC =
     FX_PRECISION
     "uniform sampler2D uTex;\n"
@@ -406,10 +395,8 @@ static const char *FX_BRIGHT_SRC =
     "  gl_FragColor = vec4(c * smoothstep(uThreshold, uThreshold + max(1.0 - uThreshold, 0.2), l), 1.0);\n"
     "}\n";
 
-// Occlusion darkens, bloom fills the dark around bright things (and fades out where the scene is already bright, so sunlit
-// areas do not wash out), then grading: contrast about mid grey, saturation along the line through grey, eased off in the
-// highlights so warm sunlit surfaces do not turn neon, and a vignette. A pixel pushed past white is scaled back by its
-// brightest channel, which keeps its hue.
+// Bloom fades where the scene is already bright (no wash-out); saturation eases off in highlights so sunlit surfaces
+// do not go neon; a pixel past white is scaled by its brightest channel, keeping its hue.
 static const char *FX_FINAL_SRC =
     FX_PRECISION
     "uniform sampler2D uScene;\n"
@@ -438,8 +425,7 @@ static struct {
     GLint final_scene, final_ao, final_bloom, final_use_ao, final_bloom_k, final_sat, final_contrast, final_vignette;
 } fxu;
 
-// The perspective projection in a column-major matrix (what glFrustum builds) as l, r, b, t, near, far; 0 when the matrix is
-// anything else (orthographic, identity, mirrored).
+// Column-major glFrustum-style matrix to l, r, b, t, near, far; 0 for anything else (ortho, identity, mirrored).
 static int frustum_of(const GLfloat m[16], float out[6]) {
     double m0 = m[0], m5 = m[5], m8 = m[8], m9 = m[9], m10 = m[10], m11 = m[11], m14 = m[14], m15 = m[15];
     if (m11 != -1.0 || m15 != 0.0 || !(m0 > 0.0) || !(m5 > 0.0)) return 0;
@@ -454,7 +440,6 @@ static int frustum_of(const GLfloat m[16], float out[6]) {
     return 1;
 }
 
-// --- targets ----------------------------------------------------------------------------------
 // (Re)allocates a colour texture + depth/stencil renderbuffer behind one framebuffer. The framebuffer
 // name never changes, so what gl4es holds stays valid across a resize.
 static int target_resize(target_t *t, int w, int h, int kind) {
@@ -482,7 +467,6 @@ static int target_resize(target_t *t, int w, int h, int kind) {
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t->depth);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g.packed_ds ? t->depth : 0);
     } else if (kind == TARGET_DEPTH_TEX) {
-        // Depth and stencil as one packed texture (needs ES 3 or OES_depth_texture with OES_packed_depth_stencil).
         if (!t->dtex) glGenTextures(1, &t->dtex);
         glBindTexture(GL_TEXTURE_2D, t->dtex);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -520,7 +504,6 @@ static void target_free(target_t *t) {
     memset(t, 0, sizeof *t);
 }
 
-// --- the game's GL calls, as seen through gl4es -----------------------------------------------
 static int round_pos(GLint v, float f) { return (int)(v * f + (v < 0 ? -0.5f : 0.5f)); }
 // A viewport or scissor may be empty (an empty scissor clips everything): zero stays zero, a real size never
 // rounds to nothing. (Targets are never empty: scaled_dim.)
@@ -530,8 +513,7 @@ static int round_size(GLsizei v, float f) {
     return r < 1 ? 1 : r;
 }
 
-// Alpha blend factors for the HUD layer's coverage: it accumulates (over), except under additive blending
-// (destination factor ONE: glow adds colour and covers nothing, or it would darken the scene behind it).
+// Alpha accumulates as coverage (over), except under additive blending (destination ONE covers nothing).
 static GLenum coverage_src_alpha(GLenum dfactor) { return dfactor == GL_ONE ? GL_ZERO : GL_ONE; }
 static GLenum coverage_dst_alpha(GLenum dfactor) { return dfactor == GL_ONE ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA; }
 
@@ -574,15 +556,13 @@ static int h_blendfunc(GLenum s, GLenum d) {
     g.bblend_s = s;
     g.bblend_d = d;
     if (g.ui_active) {
-        // The HUD layer starts transparent: colour blends as the game asked, alpha accumulates as coverage.
         g.glBlendFuncSeparate(s, d, coverage_src_alpha(d), coverage_dst_alpha(d));
         return 1;
     }
     return 0;
 }
 
-// The HUD starts here: the scene is complete, so the game draws on into a cleared, transparent layer
-// at the window's real size.
+// The scene is complete: the game draws on into a cleared transparent layer at the window's real size.
 static void begin_ui(void) {
     if (g.ui.w != g.nw || g.ui.h != g.nh) {
         if (!target_resize(&g.ui, g.nw, g.nh, TARGET_DEPTH_RB)) {
@@ -642,21 +622,17 @@ static void h_ortho(double l, double r, double b, double t, int on_default) {
     if (g.world_draws < MIN_WORLD_DRAWS) return;
     double w = r - l, h = t - b;
     if (g.hud_eff) {
-        // Sharp HUD: the HUD goes to its own layer at the window's real size.
         if (g.hud_broken) return;
         if (w < g.nw - 1.5 || w > g.nw + 1.5 || h < g.nh - 1.5 || h > g.nh + 1.5) return;
         begin_ui();
         return;
     }
-    // No HUD layer: the game lays out at the scene's size and draws the HUD into the scene. With the shader effects the
-    // chain runs on the finished scene right here, before the HUD, and the HUD then keeps drawing over the result.
+    // No HUD layer: the HUD draws into the scene, so the effects run on the finished scene here, before it.
     if (!g.fx_active || g.fx_done) return;
     if (w < g.scene.w - 1.5 || w > g.scene.w + 1.5 || h < g.scene.h - 1.5 || h > g.scene.h + 1.5) return;
     fx_in_scene();
 }
 
-// --- engaging and resizing --------------------------------------------------------------------
-// The viewport and scissor the game believes it has set, put back as they are (the hooks must not scale them).
 static void apply_game_state(void) {
     g.bypass = 1;
     if (g.have_vp) g.glViewport(g.bvx, g.bvy, g.bvw, g.bvh);
@@ -664,7 +640,6 @@ static void apply_game_state(void) {
     g.bypass = 0;
 }
 
-// The same, scaled to the scene target the game is drawing into while Sharp HUD keeps its own size unscaled.
 static void apply_scene_state(void) {
     if (!g.engaged || !g.hud_eff || g.ui_active) return;
     g.bypass = 1;
@@ -699,8 +674,7 @@ static void fail(unsigned window_fbo, const char *why) {
 
 static void reconfigure(unsigned window_fbo, int nw, int nh) {
     if (!g.ready) return;
-    // A surface of 0 x 0 (backgrounded, mid-rotation) is not a size to build targets for; the next frame's size
-    // is. Nothing changes until then.
+    // A 0 x 0 surface (backgrounded, mid-rotation): build nothing until the next frame's size.
     if (nw <= 0 || nh <= 0) return;
     if (!cfg_wanted() || atomic_load(&cfg_failed)) {
         if (g.engaged) disengage(window_fbo);
@@ -714,7 +688,6 @@ static void reconfigure(unsigned window_fbo, int nw, int nh) {
     g.fx = (float)sw / (float)nw;
     g.fy = (float)sh / (float)nh;
     if (!g.hud_eff && g.ui.fbo) target_free(&g.ui);
-    // The shader effects need the scene's depth as a texture; without them it stays a renderbuffer.
     int want_fx = atomic_load(&cfg_fx) && g.fx_supported;
     int kind = want_fx ? TARGET_DEPTH_TEX : TARGET_DEPTH_RB;
     if (g.scene.w != sw || g.scene.h != sh || g.scene.kind != kind) {
@@ -762,7 +735,6 @@ static void reconfigure(unsigned window_fbo, int nw, int nh) {
     }
 }
 
-// --- the present pass -------------------------------------------------------------------------
 typedef struct {
     GLint fbo, prog, array_buf, viewport[4], active_tex, tex0, tex1, tex2;
     GLboolean scissor, depth, stencil, cull, blend, polyoff;
@@ -785,7 +757,6 @@ static void save_state(saved_t *s) {
     glGetIntegerv(GL_ACTIVE_TEXTURE, &s->active_tex);
     glActiveTexture(GL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &s->tex0);
-    // The effect passes use units 1 and 2 as well.
     glActiveTexture(GL_TEXTURE1);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &s->tex1);
     glActiveTexture(GL_TEXTURE2);
@@ -890,7 +861,6 @@ static void draw_quad(GLuint prog, GLuint tex) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-// --- the effect passes ------------------------------------------------------------------------
 static void fx_free_targets(void) {
     target_free(&g.fx_out);
     target_free(&g.fx_raw);
@@ -911,8 +881,7 @@ static void fx_free_programs(void) {
     g.fx_built = 0;
 }
 
-// The effects cannot run here (no depth texture, a shader that does not compile, a target that is not complete): they
-// stay off for the rest of the run and the scene goes on as the game drew it.
+// Off for the rest of the run: the scene goes on as the game drew it.
 static void fx_unsupported(const char *why) {
     SKLOG("shader effects off: %s", why);
     g.fx_supported = 0;
@@ -979,7 +948,6 @@ static void fx_target(const target_t *dst, GLuint prog) {
     glUseProgram(prog);
 }
 
-// One direction of a separable blur from `from` into `to`; the depth-aware kind when `depth` is a texture.
 static void fx_blur(const target_t *from, const target_t *to, GLuint depth, float dx, float dy) {
     fx_target(to, g.prog_blur);
     glUniform2f(fxu.blur_step, dx / (float)from->w, dy / (float)from->h);
@@ -990,8 +958,7 @@ static void fx_blur(const target_t *from, const target_t *to, GLuint depth, floa
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-// Runs the effects over the finished scene. Returns the texture the present pass should show: the graded result, or the
-// scene itself when there is nothing to do (effects off, no world projection seen yet, or a failure).
+// Returns the texture to present: the graded result, or the scene itself when nothing ran.
 static GLuint run_fx(void) {
     if (!g.fx_active || !g.scene.dtex || !g.fx_out.fbo) return g.scene.tex;
     if (!g.have_frustum) {
@@ -1019,7 +986,6 @@ static GLuint run_fx(void) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     fx_blur(&g.ao_a, &g.ao_b, g.scene.dtex, 1.0f, 0.0f);
     fx_blur(&g.ao_b, &g.ao_a, g.scene.dtex, 0.0f, 1.0f);
-    // The bright parts of the scene, blurred at a quarter of its size.
     fx_target(&g.bright, g.prog_bright);
     glUniform1f(fxu.bright_threshold, FX_BLOOM_THRESHOLD);
     glUniform2f(fxu.bright_off, 1.0f / (float)g.scene.w, 1.0f / (float)g.scene.h);
@@ -1028,7 +994,6 @@ static GLuint run_fx(void) {
     // One horizontal and one vertical pass: at a quarter of the scene's size that is already a soft glow, and half the cost of two pairs.
     fx_blur(&g.bright, &g.bloom_a, 0, 1.0f, 0.0f);
     fx_blur(&g.bloom_a, &g.bloom_b, 0, 0.0f, 1.0f);
-    // Everything together, at the scene's size.
     fx_target(&g.fx_out, g.prog_final);
     glUniform1f(fxu.final_use_ao, 1.0f);
     glUniform1f(fxu.final_bloom_k, FX_BLOOM);
@@ -1047,7 +1012,6 @@ static GLuint run_fx(void) {
     return g.fx_out.tex;
 }
 
-// --- the effects without a HUD layer ----------------------------------------------------------
 static void fx_note_no_frustum(void) {
     static int noted;
     if (noted) return;
@@ -1065,8 +1029,7 @@ static void fx_note_idle(void) {
     SKLOG("shader effects on, but no HUD start was found in %d frames (last frame: %d depth-tested draws): idle", fx_idle_frames, g.world_draws);
 }
 
-// The scene is complete (the game starts its HUD): run the effects over it and write the result back into the scene's
-// colour, so the HUD then draws over the graded picture and the present pass shows the scene as it is.
+// The graded picture goes back into the scene colour so the HUD draws over it.
 static void fx_in_scene(void) {
     g.fx_done = 1;  // once per frame, whatever happens below
     if (!g.have_frustum) {
@@ -1077,9 +1040,8 @@ static void fx_in_scene(void) {
     memset(&s, 0, sizeof s);
     save_state(&s);
     fullscreen_setup(&s);
-    // The game does not redraw every pixel every frame (a loading screen, areas it leaves alone): what it leaves in the
-    // scene is the next frame's starting point. Writing the graded picture back would feed it through the grade again and
-    // again until it is black or pure primaries, so the raw scene is kept and put back after the present.
+    // The game does not redraw every pixel each frame: writing the graded picture back would regrade it until black or
+    // pure primaries, so the raw scene is kept and restored after the present.
     if (g.fx_raw.fbo) {
         glActiveTexture(GL_TEXTURE0);
         glBindFramebuffer(GL_FRAMEBUFFER, g.fx_raw.fbo);
@@ -1124,7 +1086,6 @@ int skgfx_present(unsigned window_fbo, int nw, int nh) {
     glBindFramebuffer(GL_FRAMEBUFFER, window_fbo);
     glViewport(0, 0, nw, nh);
     glActiveTexture(GL_TEXTURE0);
-    // Scene -> window, sharpened when asked (a sharpness of 0 is a plain copy).
     glDisable(GL_BLEND);
     glUseProgram(g.prog_cas);
     glUniform2f(g.cas_texel, 1.0f / (float)g.scene.w, 1.0f / (float)g.scene.h);
@@ -1183,7 +1144,6 @@ void skgfx_after_swap(unsigned window_fbo, int nw, int nh) {
     }
 }
 
-// --- setup ------------------------------------------------------------------------------------
 // gl4es' own entry point for a GL function: the gl4es_ name (the only one a dylib on iOS exports, where
 // the bare name would clash with the OpenGLES framework), else the bare one (Android).
 static void *gl4es_sym(void *h, const char *name) {
@@ -1247,7 +1207,6 @@ int skgfx_init(void *h) {
     glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prev_buf);
     glUseProgram((GLuint)prev_prog);
     if (!ok || drain_errors("init")) {
-        // Nothing of the half-built pass stays behind: the programs and the buffer go back to GL.
         if (g.prog_cas) glDeleteProgram(g.prog_cas);
         if (g.prog_copy) glDeleteProgram(g.prog_copy);
         if (g.vbo) glDeleteBuffers(1, &g.vbo);

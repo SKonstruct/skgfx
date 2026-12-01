@@ -10,14 +10,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Developer tool: records every GL/GLFW call the game makes during one or two frames, with arguments, so the render
- * pipeline's real structure (draw order, matrix and depth state, framebuffers, where the HUD starts) can be read off
- * instead of assumed. Enabled with {@code -Dskgfx.trace=true}; the call sites are rewritten generically, so it works on
- * any game version.
- * <p>
- * A capture starts when {@code skgfx-trace.trigger} appears in the working directory (checked every 30 frames, the
- * file is deleted when picked up) or at {@code -Dskgfx.trace.frame=N}, and covers {@code -Dskgfx.trace.frames} frames
- * (default 2). Output goes to {@code skgfx-trace-<n>.txt}; consecutive identical calls are collapsed.
+ * Developer tool (-Dskgfx.trace=true): records every GL/GLFW call over one or two frames so the render pipeline's real
+ * structure (draw order, matrix and depth state, framebuffers, where the HUD starts) can be read off, on any game
+ * version. A capture starts when {@code skgfx-trace.trigger} appears in the working directory (checked every 30 frames,
+ * deleted when picked up) or at {@code -Dskgfx.trace.frame=N}, and covers {@code -Dskgfx.trace.frames} frames (default 2).
+ * Output goes to {@code skgfx-trace-<n>.txt}; consecutive identical calls are collapsed.
  */
 public final class SkGfxTrace
 {
@@ -35,14 +32,12 @@ public final class SkGfxTrace
   private static int remaining;
   private static int fileNumber;
 
-  /** Called from every rewritten GL/GLFW call site, before the real call. */
   public static void call (String name, Object[] args)
   {
     if (!capturing || Thread.currentThread() != renderThread || lines.size() >= MAX_LINES) return;
     lines.add(format(name, args));
   }
 
-  /** Called on the render thread right before the game's buffer swap. */
   static void onSwap ()
   {
     if (renderThread == null) renderThread = Thread.currentThread();
@@ -64,10 +59,9 @@ public final class SkGfxTrace
     }
   }
 
-  /** Set once a trigger file could not be deleted: it would otherwise start a capture every 30 frames, for ever. */
+  /** Else an undeletable trigger would start a capture every 30 frames, for ever. */
   private static boolean triggerStuck;
 
-  /** Whether the trigger file is there; picking it up deletes it, and one that cannot be deleted counts only once. */
   static boolean takeTrigger (File trigger)
   {
     if (triggerStuck || !trigger.exists()) return false;

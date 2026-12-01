@@ -17,18 +17,14 @@ import static org.lwjgl.opengl.GL20.*;
 import static org.lwjgl.opengl.GL30.*;
 
 /**
- * The offscreen render target the game is steered into, and the full-screen pass that puts it on screen each frame:
- * bilinear scale plus optional contrast-adaptive sharpening (CAS). Written for the game's own context: GL 2.1
- * compatibility (GLSL 1.20, ARB-style framebuffer objects through the GL30 entry points the game itself uses).
+ * Offscreen target the game is steered into, plus the full-screen present pass: bilinear scale with optional CAS.
+ * Written for the game's own context (GL 2.1 compat, GLSL 1.20, FBOs via the GL30 entry points it uses).
  * <p>
- * Order per frame: the game draws into {@link #framebuffer()} (via the bind redirect), {@link #prepare(long)} and
- * {@link #draw(float)} composite it onto the window just before the real swap, and {@link #afterSwap()} rebinds the
- * offscreen target so the next frame lands there too. Without the HUD split the HUD is scaled with the scene (the game's
- * UI-scale option compensates).
+ * Per frame: the game draws into {@link #framebuffer()}, {@link #prepare(long)} and {@link #draw(float)} composite it
+ * just before the real swap, and {@link #afterSwap()} rebinds it. Without the HUD split the HUD scales with the scene.
  * <p>
- * Antialiasing: the game's MSAA is a window setting, so it would be lost on the offscreen target. The target is created
- * with the window's own sample count instead; the game draws into a multisampled framebuffer that is resolved into the
- * single-sample texture before presenting and before the game reads pixels back (screenshots, framebuffer copies).
+ * MSAA is a window setting that would be lost offscreen, so the target takes the window's sample count and is resolved
+ * before presenting and before game read-backs.
  */
 final class SkGfxPipeline
 {
@@ -37,35 +33,30 @@ final class SkGfxPipeline
 
   private int realWidth, realHeight;
   private int framebuffer, colorTexture, depthStencil, program;
-  /** Scene depth as a texture (frame generation only), for camera reprojection; 0 when unavailable. */
+  /** Frame generation only, for camera reprojection; 0 when unavailable. */
   private int depthTexture;
   private int reprojProgram;
   private int reprojToCur, reprojToPrev, reprojFrustum, reprojPhase, reprojNearFar;
   private final FloatBuffer matrixA = BufferUtils.createFloatBuffer(16), matrixB = BufferUtils.createFloatBuffer(16);
-  /** Multisampled draw target; all zero when the window has no MSAA. */
+  /** All zero without window MSAA. */
   private int samples, msaaFramebuffer, msaaColor, msaaDepth;
   private int scaledWidth, scaledHeight;
   private int texelUniform, sharpenUniform, blendUniform;
   private boolean hasFrame;
   private boolean minimizedLogged;
-  /** Previous resolved frame (single-sample), for frame generation. */
   private int historyTexture, historyFramebuffer;
   private boolean historyValid;
   private static Boolean blitAvailable;
-  /** HUD target: a transparent real-resolution layer the game's 2D/HUD pass is redirected into (see beginUi). */
+  /** Transparent real-resolution layer the HUD pass is redirected into (see beginUi). */
   private int uiFramebuffer, uiTexture, uiDepth, uiProgram;
-  /** The game is drawing into the HUD layer (set by {@link #beginUi}, cleared when the frame is over). */
   private boolean inUi;
-  /** The scene was already resolved when the HUD began: nothing draws into it after that, so presenting need not resolve again. */
+  /** Nothing draws into the scene after the HUD begins, so presenting need not resolve again. */
   private boolean sceneResolvedForUi;
-  /** Multisampled HUD target (when the game has MSAA), resolved into uiTexture before presenting. */
   private int uiSamples, uiMsaaFramebuffer, uiMsaaColor, uiMsaaDepth;
-  /** Full-window intermediate for the sharpened generated frame. */
   private int genFramebuffer, genTexture;
 
   /**
-   * Whether the framebuffer blit and multisample entry points exist. The game runs with LWJGL's NoChecks, where a
-   * missing entry point is a JVM crash rather than an exception, so anything built on them is gated on this.
+   * The game runs with LWJGL NoChecks: a missing entry point is a JVM crash, so blit and multisample code is gated on this.
    */
   static boolean blitAvailable ()
   {
@@ -81,35 +72,30 @@ final class SkGfxPipeline
     return blitAvailable;
   }
 
-  /** The framebuffer the game should draw into. */
   int framebuffer ()
   {
     if (inUi) return uiSamples > 0 ? uiMsaaFramebuffer : uiFramebuffer;
     return samples > 0 ? msaaFramebuffer : framebuffer;
   }
 
-  /** The single-sample framebuffer a game read-back should read: the resolved scene, or the HUD layer during the HUD. */
   int readFramebuffer ()
   {
     return inUi ? uiFramebuffer : framebuffer;
   }
 
-  /** Whether the game is currently drawing into the HUD layer. */
   boolean inUi ()
   {
     return inUi;
   }
 
-  /** Whether the window size matches an orthographic projection of that size (a full-window 2D pass). */
   boolean matchesWindow (double width, double height)
   {
     return realWidth > 0 && Math.abs(width - realWidth) < 1.5 && Math.abs(height - realHeight) < 1.5;
   }
 
   /**
-   * The 3D scene is complete: resolve it, then redirect the game into a cleared transparent HUD layer at the real window
-   * resolution. The HUD is then composited over the scene (or over a generated frame) at present time, so it is never
-   * warped or blended, and stays crisp when the scene is rendered at a lower scale.
+   * Resolves the scene, then redirects the game into a cleared transparent HUD layer at window resolution, so the HUD
+   * is never warped or blended and stays crisp at a lower scene scale.
    */
   void beginUi ()
   {
@@ -137,7 +123,6 @@ final class SkGfxPipeline
     glViewport(0, 0, realWidth, realHeight);
   }
 
-  /** The frame is over: the game goes back to drawing into the scene target next frame. */
   void endUi ()
   {
     inUi = false;
@@ -181,7 +166,7 @@ final class SkGfxPipeline
     }
   }
 
-  /** Resolves the multisampled HUD layer into its texture; leaves the game drawing into the multisampled one. */
+  /** Leaves the game drawing into the multisampled layer. */
   void resolveUi ()
   {
     if (!inUi || uiSamples == 0) return;
@@ -268,8 +253,7 @@ final class SkGfxPipeline
   }
 
   /**
-   * A read-back (screenshot) is about to happen while the game is drawing the HUD: lay the HUD over the scene so the game
-   * reads the finished picture.
+   * Lays the HUD over the scene so a screenshot taken during the HUD reads the finished picture.
    */
   void compositeUiForRead ()
   {
@@ -299,8 +283,7 @@ final class SkGfxPipeline
   }
 
   /**
-   * Resolves the multisampled frame into the single-sample target. Leaves reads pointed at the resolved copy, so a
-   * game read-back right after sees valid single-sample pixels, and draws pointed at the multisampled target.
+   * Leaves reads on the resolved copy and draws on the multisampled target.
    */
   void resolve ()
   {
@@ -310,7 +293,7 @@ final class SkGfxPipeline
     glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
   }
 
-  /** Copies the colour of one framebuffer into another of the same (scaled) size; the blit ignores scissor only when it is off. */
+  /** The blit ignores scissor only when it is off. */
   private void blit (int source, int target, boolean depth)
   {
     blit(source, target, depth, scaledWidth, scaledHeight);
@@ -327,15 +310,13 @@ final class SkGfxPipeline
     if (scissor) glEnable(GL_SCISSOR_TEST);
   }
 
-  /** A framebuffer of no size: the window is minimized. */
   static boolean isMinimized (int width, int height)
   {
     return width <= 0 || height <= 0;
   }
 
   /**
-   * Readies the frame the game just drew for presenting (target created or resized, MSAA resolved). @return false when
-   * there is nothing of ours to show this frame and the window should be left as the game drew it.
+   * False when there is nothing of ours to show and the window should stay as the game drew it.
    */
   boolean prepare (long window)
   {
@@ -359,10 +340,8 @@ final class SkGfxPipeline
   }
 
   /**
-   * Binds the reprojection pass: the in-between frame is the scene as a camera halfway between the two real frames
-   * would see it. Each pixel is lifted into 3D using the current frame's depth, moved to where the previous and the
-   * current camera would see it, and both frames are sampled there; where they disagree (things that moved on their
-   * own) the current frame is used.
+   * The in-between frame is the scene from a camera halfway between the real frames: each pixel is lifted to 3D with
+   * the current depth and sampled in both frames; where they disagree (things that moved on their own) the current wins.
    */
   private void useReprojection (double[] toCur, double[] toPrev, double[] frustum, float phase)
   {
@@ -420,8 +399,7 @@ final class SkGfxPipeline
       float y = (ndc.y * (uFrustum.w - uFrustum.z) * 0.5 + (uFrustum.w + uFrustum.z) * 0.5) / n * -ze;
       return vec3(x, y, ze);
     }
-    // A point at or behind the camera has no position on screen: dividing by -p.z would flip its sign and fold it
-    // back inside the picture, so it is sent far outside instead.
+    // A point at or behind the camera: dividing by -p.z would fold it back into the picture, so send it far outside.
     vec2 project(vec3 p) {
       if (p.z > -1e-4) return vec2(-1.0e4);
       float n = uNearFar.x;
@@ -435,10 +413,8 @@ final class SkGfxPipeline
       vec3 pc = unproject(uv, texture2D(uDepth, uv).r);
       vec2 uvCur = project((uToCur * vec4(pc, 1.0)).xyz);
       vec2 uvPrev = project((uToPrev * vec4(pc, 1.0)).xyz);
-      // Two readings of what this pixel shows: a static part of the world, which the moving camera shifted (sample both
-      // frames where the camera says it is), or something that stays where it is on screen (the knight the camera
-      // follows, the HUD-like effects): sample both frames at this pixel. The reading whose two samples agree better
-      // wins, so the camera-locked knight is not dragged half a camera step on every generated frame (a wobble).
+      // Static world (shifted by the camera) or camera-locked (the followed knight): sample both frames per reading, the
+      // better-agreeing one wins so the knight is not dragged half a camera step each generated frame (a wobble).
       vec3 curR = texture2D(uCur, inside(uvCur) ? uvCur : uv).rgb;
       vec3 prevR = texture2D(uPrev, inside(uvPrev) ? uvPrev : uv).rgb;
       vec3 curS = texture2D(uCur, uv).rgb;
@@ -458,21 +434,21 @@ final class SkGfxPipeline
   private String overlayText;
   private boolean overlayGenerating;
 
-  /** The fps counter text to draw over the next presents (null for none) and whether frames are being generated. */
+  /** Null for none. */
   void setOverlay (String text, boolean generating)
   {
     overlayText = text;
     overlayGenerating = generating;
   }
 
-  /** Post-processing of the scene (see {@link SkGfxFx}); null until first needed, and for good after a failure. */
+  /** Null until needed, and for good after a failure. */
   private SkGfxFx fx;
   private static volatile boolean fxOn = SkGfxHook.FX;
   private boolean fxDone;
   private long fxNanos;
   private int fxFrames;
 
-  /** Once per real frame, as soon as the 3D scene is resolved and before the HUD is laid over it. */
+  /** Once per real frame, after the scene resolves and before the HUD goes over it. */
   private void runFx ()
   {
     if (!fxOn || fxDone || depthTexture == 0 || !blitAvailable()) return;
@@ -507,7 +483,7 @@ final class SkGfxPipeline
     }
   }
 
-  /** The chain failed: it stays off for the rest of the run and the game carries on with the plain scene. */
+  /** The game carries on with the plain scene. */
   private void fxFailed (Throwable t)
   {
     System.err.println("[skgfx] post-processing stopped after error: " + t);
@@ -521,14 +497,13 @@ final class SkGfxPipeline
     while (glGetError() != GL_NO_ERROR) { } // not the game's
   }
 
-  /** Optical flow for generated frames; null until first needed, and for good after a failure ({@link #flowOn}). */
+  /** Null until needed, and for good after a failure ({@link #flowOn}). */
   private SkGfxFlow flow;
   private static volatile boolean flowOn = SkGfxFlow.ENABLED;
 
   /**
-   * Once per real frame, after {@link #prepare}: reduces this frame to its luma pyramid and, when generated frames
-   * follow, solves the flow from the previous real frame. Any failure turns flow off for good; frame generation goes on
-   * with camera reprojection or blending.
+   * Reduces the frame to a luma pyramid and, when generated frames follow, solves flow from the previous one. A failure
+   * turns flow off for good; frame generation continues with reprojection or blending.
    */
   void flowFrame (boolean generating)
   {
@@ -555,13 +530,12 @@ final class SkGfxPipeline
     while (glGetError() != GL_NO_ERROR) { } // not the game's
   }
 
-  /** Whether the previous frame is available to blend with. */
   boolean canBlend ()
   {
     return historyValid;
   }
 
-  /** Keeps the current resolved frame as the next frame's "previous". Needs the blit entry point. */
+  /** Needs the blit entry point. */
   void storeHistory ()
   {
     if (!blitAvailable()) return;
@@ -583,16 +557,14 @@ final class SkGfxPipeline
       }
     }
     blit(framebuffer, historyFramebuffer, false);
-    // The blit left the history target bound for drawing; the swap that follows (and whatever hooks it, like an
-    // overlay) must find the window bound.
+    // The blit left the history target bound; the swap and any overlay hook must find the window.
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     historyValid = true;
     if (flow != null) flow.swap();
   }
 
   /**
-   * Composites the offscreen frame onto the window. {@code blend} is the weight of the current frame: 1 shows it as is,
-   * less mixes in the stored previous frame (the generated in-between frame).
+   * {@code blend} is the current frame's weight: 1 as is, less mixes in the previous frame.
    */
   void draw (float blend)
   {
@@ -602,8 +574,7 @@ final class SkGfxPipeline
   /** As {@link #draw(float)}; with a valid camera estimate the in-between frame is reprojected instead of mixed. */
   void draw (float blend, SkGfxCamera.Estimate camera)
   {
-    // The camera as it was at this phase between the two real frames: where the scene's points are seen from there,
-    // relative to the previous frame's camera (toPrev) and the current one (toCur).
+    // Points seen from the camera at this phase, relative to the previous (toPrev) and current (toCur) cameras.
     double[] toCur = null, toPrev = null;
     boolean flowReady = blend < 1f && flow != null && flow.solved() && historyValid;
     if (!flowReady && blend < 1f && camera != null && camera.valid() && depthTexture != 0 && historyValid) {
@@ -638,7 +609,7 @@ final class SkGfxPipeline
         else useReprojection(toCur, toPrev, camera.projection(), blend);
         drawFullScreenQuad();
         if (sharpen) {
-          // The reprojected frame is sharpened like a real one: second pass over it, at window resolution.
+          // Sharpened like a real frame: second pass at window resolution.
           glBindFramebuffer(GL_FRAMEBUFFER, 0);
           glUseProgram(program);
           glUniform2f(texelUniform, 1f / realWidth, 1f / realHeight);
@@ -691,7 +662,6 @@ final class SkGfxPipeline
     }
   }
 
-  /** The swap left the window bound; point the game back at the offscreen target for its next frame. */
   void afterSwap ()
   {
     fxDone = false;
@@ -708,8 +678,7 @@ final class SkGfxPipeline
   }
 
   /**
-   * Creates or resizes the offscreen target to match the window. @return true when (re)created this call, meaning the
-   * game hasn't rendered into it yet.
+   * True when (re)created this call, i.e. the game has not rendered into it yet.
    */
   private boolean ensure (long window)
   {
@@ -790,7 +759,6 @@ final class SkGfxPipeline
     return true;
   }
 
-  /** Creates the scene depth texture and attaches it to the (bound) scene framebuffer. */
   private void attachDepthTexture (int savedTexture)
   {
     depthTexture = glGenTextures();
@@ -806,8 +774,7 @@ final class SkGfxPipeline
   }
 
   /**
-   * Builds a multisampled framebuffer with the window's own sample count, so the game's antialiasing setting carries
-   * over. Any failure leaves {@code samples} at 0 and the plain single-sample target in use.
+   * Failure leaves {@code samples} at 0 and the single-sample target in use.
    */
   private boolean createMultisampleTarget ()
   {
@@ -864,7 +831,6 @@ final class SkGfxPipeline
     hasFrame = false;
   }
 
-  /** The pipeline is over for good (after a failure): everything, programs included, goes back to GL. */
   void release ()
   {
     dispose();
@@ -875,7 +841,7 @@ final class SkGfxPipeline
     if (fx != null) { fx.release(); fx = null; }
   }
 
-  /** What the GL context in use right now has to say about blit support is asked again in a new context. */
+  /** Blit support is asked again in a new context. */
   static void forgetContext ()
   {
     blitAvailable = null;
@@ -928,7 +894,7 @@ final class SkGfxPipeline
     }
     """;
 
-  /** Compiles and links a program from a vertex and a fragment source; nothing is left behind when either fails. */
+  /** Nothing is left behind when either stage fails. */
   static int program (String vertexSource, String fragmentSource)
   {
     int vertex = compile(GL_VERTEX_SHADER, vertexSource);

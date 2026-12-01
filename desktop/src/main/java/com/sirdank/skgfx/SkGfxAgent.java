@@ -16,24 +16,17 @@ import java.security.ProtectionDomain;
 import java.util.jar.JarFile;
 
 /**
- * Graphics-enhancement agent for the game ({@code -javaagent:...skgfx-agent.jar}). It never touches the game's own
- * classes by name: it rewrites call sites of a few stable LWJGL methods, so it keeps working across game updates.
- * <p>
- * Rewritten call sites (all single or few call sites in the game, and all on the render thread):
+ * Graphics agent ({@code -javaagent:...skgfx-agent.jar}). It never names the game's own classes: it rewrites call sites
+ * of a few stable LWJGL methods, so it survives game updates. All on the render thread:
  * <ul>
- *   <li>{@code GLFW.glfwSwapBuffers(long)}: the per-frame hook where the scaled frame is presented.</li>
- *   <li>{@code GL30.glBindFramebuffer(int, int)}: a bind of framebuffer 0 lands on the offscreen framebuffer
- *       instead, so the game draws there without knowing.</li>
- *   <li>{@code GL11.glViewport/glScissor}: scaled while the game believes it is drawing to framebuffer 0, so the
- *       full-size layout it computes rasterizes into the scaled target. The game's believed sizes never change, so
- *       projection, UI layout and mouse picking stay exact; its own offscreen passes keep their real viewports.</li>
- *   <li>{@code GL11.glReadPixels/glCopyTexSubImage2D/glCopyTexImage2D/glCopyPixels} and {@code GL12.glCopyTexSubImage3D}: not replaced, but preceded by {@code SkGfxHook.beforeRead()}
- *       so a multisampled target is resolved before the game reads it.</li>
+ *   <li>{@code GLFW.glfwSwapBuffers}: the per-frame hook where the scaled frame is presented.</li>
+ *   <li>{@code GL30.glBindFramebuffer}: a bind of framebuffer 0 lands on the offscreen framebuffer.</li>
+ *   <li>{@code GL11.glViewport/glScissor}: scaled while the game believes it draws to framebuffer 0. Its believed
+ *       sizes never change, so projection, UI layout and mouse picking stay exact.</li>
+ *   <li>{@code glReadPixels}, the glCopyTex* calls and {@code glCopyPixels}: not replaced, but preceded by
+ *       {@code SkGfxHook.beforeRead()} so a multisampled target is resolved first.</li>
  * </ul>
- * Configured with system properties, passed next to the -javaagent line:
- * {@code skgfx.scale} (render scale, 0.25-4.0; above 1 supersamples, below 1 renders smaller and upscales),
- * {@code skgfx.sharpen} (0-1 contrast-adaptive sharpening), {@code skgfx.debugTint} (corner marker, for testing);
- * the full list is the properties table in the README.
+ * Configured by system properties next to the -javaagent line; the README has the table.
  */
 public final class SkGfxAgent
 {
@@ -87,7 +80,6 @@ public final class SkGfxAgent
     }
   }
 
-  /** Rewrites the intercepted LWJGL call sites in one class, or returns null when it has none. */
   static byte[] rewrite (byte[] bytes)
   {
     return rewrite(bytes, SkGfxTrace.ENABLED);
@@ -103,16 +95,15 @@ public final class SkGfxAgent
     return rewrite(bytes, trace, hudSplit, false);
   }
 
-  /** As {@link #rewrite(byte[])}; with {@code trace}, every static GL/GLFW call is also logged before it runs. */
+  /** With {@code trace}, every static GL/GLFW call is also logged before it runs. */
   static byte[] rewrite (byte[] bytes, boolean trace, boolean hudSplit, boolean camera)
   {
     return rewrite(bytes, trace, hudSplit, camera, null);
   }
 
   /**
-   * As above, with the class loader the class comes from. The new stack maps of a rewritten method may have to
-   * merge two game types, and the class file library can only find their parents through a loader that can read
-   * them: the system loader (its default) does not know classes a launcher loaded itself.
+   * New stack maps may have to merge two game types, and the class file library finds their parents only through a
+   * loader that can read them: the system loader does not know classes a launcher loaded itself.
    */
   static byte[] rewrite (byte[] bytes, boolean trace, boolean hudSplit, boolean camera, ClassLoader loader)
   {
@@ -167,8 +158,7 @@ public final class SkGfxAgent
   }
 
   /**
-   * Logs a static call without disturbing it: its arguments are moved into fresh locals, handed to
-   * {@code SkGfxTrace.call(name, args)} boxed, and put back on the stack for the original call.
+   * Moves the arguments into fresh locals, hands them boxed to {@code SkGfxTrace.call}, and puts them back for the call.
    */
   private static void emitTrace (CodeBuilder b, InvokeInstruction call)
   {
@@ -207,7 +197,7 @@ public final class SkGfxAgent
     }
   }
 
-  /** Matrix, bind and draw calls the camera estimator replays; hook signatures match the originals. */
+  /** Replayed by the camera estimator; hook signatures match the originals. */
   private static String cameraHook (InvokeInstruction call)
   {
     if (call.opcode() != Opcode.INVOKESTATIC) return null;
@@ -236,7 +226,7 @@ public final class SkGfxAgent
     return null;
   }
 
-  /** Draw calls, counted (not replaced) so the HUD split knows the 3D world has been drawn. */
+  /** Counted, not replaced: the HUD split needs to know the 3D world was drawn. */
   private static boolean isDraw (InvokeInstruction call)
   {
     if (call.opcode() != Opcode.INVOKESTATIC) return false;
@@ -246,7 +236,7 @@ public final class SkGfxAgent
     return name.equals("glDrawElements") || name.equals("glDrawArrays") || name.equals("glDrawRangeElements");
   }
 
-  /** Calls that read the bound framebuffer; the hook runs first so a multisampled target is resolved. */
+  /** The hook runs first so a multisampled target is resolved. */
   private static boolean isReadBack (InvokeInstruction call)
   {
     if (call.opcode() != Opcode.INVOKESTATIC) return false;
@@ -257,7 +247,7 @@ public final class SkGfxAgent
       || name.equals("glCopyTexImage2D") || name.equals("glCopyPixels"));
   }
 
-  /** The SkGfxHook method replacing this call, or null for calls left alone. Hook signatures match the originals. */
+  /** Null for calls left alone. */
   private static String hookMethod (InvokeInstruction call, boolean hudSplit)
   {
     if (call.opcode() != Opcode.INVOKESTATIC) return null;
@@ -286,13 +276,12 @@ public final class SkGfxAgent
     return null;
   }
 
-  /** Scans raw class bytes for the UTF-8 constants naming the intercepted owners. */
   static boolean mentionsInterceptedOwner (byte[] bytes)
   {
     return mentionsInterceptedOwner(bytes, SkGfxHook.FRAME_GEN);
   }
 
-  /** With frame generation the camera hooks also replace {@code GL15.glBindBuffer}, so GL15 counts as an owner. */
+  /** Frame generation also replaces GL15.glBindBuffer. */
   static boolean mentionsInterceptedOwner (byte[] bytes, boolean camera)
   {
     if (SkGfxTrace.ENABLED) return contains(bytes, OWNER_GLFW) || contains(bytes, OWNER_GL_PREFIX);

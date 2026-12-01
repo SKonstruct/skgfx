@@ -1,30 +1,25 @@
 package com.sirdank.skgfx;
 
 /**
- * Which frames to show for each real frame, for any multiplier. Time is measured in real-frame intervals: the previous
- * real frame is at 0 and the one that just arrived at 1. Outputs sit on an even grid {@code 1/m} apart; each output
- * shows the scene at its grid position, as a mix of the two real frames weighted by that position (so 1.0 is the real
- * frame itself). 2x gives 0.5 and 1.0 every time, 3x gives 1/3, 2/3 and 1.0, 1.5x alternates between one and two
- * outputs, and the grid carries over from one real frame to the next so the average is exactly {@code m}.
+ * Frames to show per real frame, for any multiplier. Time is in real-frame intervals (previous frame at 0, the new one
+ * at 1); outputs sit on a grid {@code 1/m} apart, each a mix of the two frames weighted by its position (1.0 is the real
+ * frame). 2x gives 0.5, 1.0; 3x gives 1/3, 2/3, 1.0; 1.5x alternates one and two outputs. The grid carries over, so the
+ * average is exactly {@code m}.
  */
 final class SkGfxSchedule
 {
   private double next = -1;
 
-  /** Starts the grid over (after generation was paused). */
   void reset ()
   {
     next = -1;
   }
 
   /**
-   * @param m Outputs per real frame (at least 1).
-   * @return The outputs for the interval that just ended, as weights of the current frame in (0, 1]; a weight of 1.0
-   * is the real frame.
    */
   double[] outputs (double m)
   {
-    // Not a multiplier (NaN, below 1, infinite: a step of 0 would never reach the end of the interval): no frames.
+    // Not a multiplier (NaN, below 1, infinite: a step of 0 never ends the interval): no frames.
     if (!Double.isFinite(m) || m < 1.0) {
       reset();
       return new double[0];

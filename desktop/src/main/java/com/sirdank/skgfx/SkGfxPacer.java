@@ -6,22 +6,20 @@ import org.lwjgl.glfw.GLFWVidMode;
 import java.util.concurrent.locks.LockSupport;
 
 /**
- * Frame timing for the frame-generation prototype: measures the game's own frame interval, decides per frame whether a
- * generated frame can be shown without halving the game's real frame rate, and waits for the midpoint between two real
- * frames. Also logs real fps and swap-to-swap spacing every few seconds ({@code -Dskgfx.stats=true}, works without
- * frame generation as the baseline measurement). Render thread only.
+ * Frame timing for frame generation: measures the game's frame interval, decides per frame whether a generated frame
+ * fits without halving the real frame rate, and waits for the midpoint. Also the -Dskgfx.stats baseline. Render thread only.
  */
 final class SkGfxPacer
 {
   private static final long HITCH_NANOS = 100_000_000L;
   private static final long SLOW_FRAME_NANOS = 40_000_000L;
-  /** Longest gap between two frames of one real frame's burst, whatever the interval says. */
+  /** Cap on the gap between frames of one burst, whatever the interval says. */
   private static final long MAX_SPACING_NANOS = 14_000_000L;
   private static final double MAX_MULTIPLIER = 6.0;
 
-  /** Fixed mode: how many frames are shown per real frame (1.1 to 3 is the usual range, up to 6 by property). */
+  /** Fixed mode: frames per real frame (1.1 to 3 usual, up to 6 by property). */
   static final double MULTIPLIER = clamp(doubleProperty("skgfx.fg.multiplier", 2.0), 1.1, MAX_MULTIPLIER);
-  /** Adaptive mode (the default; fixed only when a multiplier is given): the frame rate to reach, 0 meaning the screen's refresh rate. */
+  /** Adaptive mode (default): target frame rate, 0 meaning the screen's refresh rate. */
   static final boolean ADAPTIVE = System.getProperty("skgfx.fg.multiplier") == null;
   static final int TARGET = (int) Math.max(0, doubleProperty("skgfx.fg.target", 0));
 
@@ -30,7 +28,6 @@ final class SkGfxPacer
     return finiteOr(System.getProperty(key), fallback);
   }
 
-  /** The number in a property value, or {@code fallback} when it is missing, not a number, NaN or infinite. */
   static double finiteOr (String value, double fallback)
   {
     if (value == null) return fallback;
@@ -48,7 +45,7 @@ final class SkGfxPacer
   }
   private static final long REPORT_NANOS = 5_000_000_000L;
 
-  /** Control knob for measurements: skip the waits between frames entirely. */
+  /** Measurement knob: skip the waits between frames. */
   static final boolean NO_WAIT = Boolean.getBoolean("skgfx.fg.nowait");
   static final boolean SWAP_INTERVAL_0 = Boolean.parseBoolean(System.getProperty("skgfx.fg.swapinterval0", "true"));
   private static final String[] SEGMENTS = {"draw", "swap1", "store", "wait", "draw2", "swap", "after"};
@@ -57,7 +54,7 @@ final class SkGfxPacer
   private final double[] segSum = new double[SEGMENTS.length];
   private double hookSum, outsideSum;
   private double interval;
-  /** The shortest game frame interval seen lately (creeping up so it follows heavier scenes) and the wait scale. */
+  /** Shortest recent game frame interval (creeps up to follow heavier scenes), and the wait scale. */
   private double bestInterval, waitScale = 1.0;
   private final SkGfxSchedule schedule = new SkGfxSchedule();
   private long spacing;
@@ -67,8 +64,8 @@ final class SkGfxPacer
   private double sum, sumSq, min = Double.MAX_VALUE, max;
 
   /**
-   * Call at the top of the swap hook. @return true when a generated frame may be shown before this real one: the game
-   * frame interval is known and steady, and twice the game fps fits the display refresh.
+   * Call at the top of the swap hook. True when the frame interval is known and steady and twice the game fps fits the
+   * display refresh.
    */
   boolean beginFrame (long window)
   {
@@ -85,8 +82,8 @@ final class SkGfxPacer
       framesSinceRefresh = 0;
       refreshRate = refreshRate(window);
     }
-    // Below ~25 fps generating makes things worse, not better (and a wait that is a fraction of a slow frame costs the
-    // game real frame rate), so stop until the game recovers; without our waits its frame interval drops back by itself.
+    // Below ~25 fps generating makes things worse and a wait costs real frame rate: stop until the game recovers
+    // (its interval drops back by itself without our waits).
     if (ok && interval > SLOW_FRAME_NANOS) {
       skippedRate++;
       ok = false;
@@ -94,18 +91,14 @@ final class SkGfxPacer
     return ok;
   }
 
-  /** Frames in a row that are too long for the current interval, but not hitches, before they become the interval. */
+  /** Long-but-not-hitch frames in a row before they become the interval. */
   static final int REGIME_FRAMES = 5;
 
   private int regimeFrames;
 
   /**
-   * Takes one frame time (nanoseconds since the previous frame). @return true when the frame is steady enough to
-   * generate for: it fits the interval learned so far.
-   * <p>
-   * A single long frame is a hitch and is skipped. Several long-but-not-huge frames in a row are not hitches, they are
-   * the game changing speed (a fast menu, then a steady slower zone): without adopting that new rhythm every frame
-   * would look like a hitch against the old, shorter interval and generation would stay off for good.
+   * True when the frame fits the learned interval. One long frame is a hitch and skipped; several in a row are the game
+   * changing speed, so the new rhythm is adopted or every frame would look like a hitch and generation stay off.
    */
   boolean frameTime (long dt)
   {
@@ -122,27 +115,25 @@ final class SkGfxPacer
     }
     regimeFrames = 0;
     interval = interval == 0 ? dt : interval * 0.9 + dt * 0.1;
-    // Frame generation must never cost the game real frame rate. If the game's frame interval grows past the best it
-    // has managed, our waits are eating into it, so they shrink (outputs bunch up) until the interval is back.
+    // Our waits must never cost real frame rate: if the interval grows past the best seen, they shrink until it is back.
     bestInterval = bestInterval == 0 ? interval : Math.min(bestInterval * 1.0005, interval);
     if (interval > bestInterval * 1.04) waitScale = Math.max(0.15, waitScale * 0.92);
     else waitScale = Math.min(1.0, waitScale * 1.004);
     return true;
   }
 
-  /** The game made a new window (maybe on another display): look the refresh rate up again at the next frame. */
+  /** The refresh rate is looked up again next frame. */
   void windowChanged ()
   {
     framesSinceRefresh = 1_000_000;
   }
 
-  /** The learned frame interval in nanoseconds (0 before the first steady frame). */
+  /** Nanoseconds; 0 before the first steady frame. */
   double interval ()
   {
     return interval;
   }
 
-  /** Closes the current timing segment (index into SEGMENTS) and starts the next. */
   void segment (int index)
   {
     long now = System.nanoTime();
@@ -150,14 +141,12 @@ final class SkGfxPacer
     segStart = now;
   }
 
-  /** Call at the very end of the hook. */
   void endFrame ()
   {
     lastEnd = System.nanoTime();
     hookSum += lastEnd - hookStart;
   }
 
-  /** Call right after every real glfwSwapBuffers: records spacing and reports. */
   void swapped ()
   {
     long now = System.nanoTime();
@@ -179,25 +168,24 @@ final class SkGfxPacer
   }
 
   /**
-   * How much a sleep can overshoot, as last observed: ~3 ms on macOS, up to the timer period (often 15.6 ms) on
-   * Windows. The wait sleeps only what it can afford to overshoot and spins the rest, so it ends on time anywhere.
+   * Last observed sleep overshoot: ~3 ms on macOS, up to the timer period (often 15.6 ms) on Windows. The wait sleeps
+   * only what it can afford to overshoot and spins the rest.
    */
   private long parkOvershoot = -1;
 
-  /** The measured sleep overshoot, measured on first use (a wait that never happens costs nothing at start-up). */
+  /** Measured on first use: a wait that never happens costs nothing at start-up. */
   private long overshoot ()
   {
     if (parkOvershoot < 0) parkOvershoot = calibrate();
     return parkOvershoot;
   }
 
-  /** The part of a wait that is spun instead of slept, for an observed sleep overshoot (in nanoseconds). */
   static long spinMargin (long overshoot)
   {
     return Math.max(1_000_000L, Math.min(12_000_000L, overshoot + overshoot / 4 + 500_000L));
   }
 
-  /** Measures a few short sleeps once, so the first generated frames are not late on coarse timers. */
+  /** So the first generated frames are not late on coarse timers. */
   private static long calibrate ()
   {
     long worst = 0;
@@ -210,10 +198,9 @@ final class SkGfxPacer
   }
 
   /**
-   * The frames to show for the real frame that just arrived: weights of the current frame in (0, 1], the last of them
-   * 1.0 when the real frame itself is on the output grid. Empty when generation is not wanted or not possible now.
+   * Weights of the current frame in (0, 1], the last 1.0 when the real frame is on the output grid; empty when generation
+   * is not wanted or possible.
    *
-   * @param allowed {@link #beginFrame} found the frame interval steady and the game fast enough.
    */
   double[] plan (boolean allowed)
   {
@@ -228,7 +215,6 @@ final class SkGfxPacer
       m = target / fps;
     } else {
       m = MULTIPLIER;
-      // Frames the display cannot show are wasted work.
       if (refreshRate > 0) m = Math.min(m, refreshRate / fps);
     }
     m = Math.min(m, MAX_MULTIPLIER);
@@ -242,7 +228,6 @@ final class SkGfxPacer
 
   private static final double[] NONE = new double[0];
 
-  /** Waits until the gap between two frames of a burst has passed since the last swap. */
   void waitSpacing ()
   {
     if (NO_WAIT) return;
@@ -267,7 +252,7 @@ final class SkGfxPacer
     }
   }
 
-  /** Test aid: adds the measured GPU time (ms) of our own passes; index 0 = generated frame, 1 = real frame. */
+  /** Test aid: index 0 = generated frame, 1 = real frame. */
   void gpu (int index, double ms)
   {
     gpuSum[index] += ms;
@@ -283,12 +268,12 @@ final class SkGfxPacer
     counterGenerated++;
   }
 
-  // ---- the on-screen counter: game fps and, with frame generation, shown fps, over half-second windows
+  // On-screen counter: game fps and, with frame generation, shown fps, over half-second windows.
   private long counterStart;
   private int counterFrames, counterGenerated, counterPresents;
   private String counterText = "";
 
-  /** "FPS 55/110" (game/shown) or "FPS 55" without generated frames; refreshed twice a second. */
+  /** "FPS 55/110" (game/shown), or "FPS 55" without generated frames. */
   String counterText ()
   {
     long now = System.nanoTime();
@@ -305,7 +290,7 @@ final class SkGfxPacer
     return counterText;
   }
 
-  /** Starts a new reporting window without printing (the pacer also runs just for the on-screen counter). */
+  /** The pacer also runs just for the on-screen counter. */
   private void clearReport (long now)
   {
     java.util.Arrays.fill(segSum, 0);
@@ -345,8 +330,8 @@ final class SkGfxPacer
   }
 
   /**
-   * The monitor the window is on: its fullscreen monitor, else (windowed or borderless, where GLFW reports none) the one
-   * it overlaps most, else the primary one. A game window on a second display runs at that display's refresh rate.
+   * The fullscreen monitor, else (windowed, where GLFW reports none) the one the window overlaps most, else the primary:
+   * a window on a second display runs at that display's refresh rate.
    */
   private static long monitorOf (long window)
   {
@@ -371,7 +356,7 @@ final class SkGfxPacer
     return GLFW.glfwGetPrimaryMonitor();
   }
 
-  /** Index of the monitor rectangle ({@code x, y, width, height}) the window rectangle overlaps most; -1 for none. */
+  /** -1 for none. */
   static int bestMonitor (int wx, int wy, int ww, int wh, int[][] monitors)
   {
     int best = -1;

@@ -8,11 +8,10 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Recovers the camera motion between two consecutive frames without ever seeing a view matrix. The game builds each
- * draw's modelview on the CPU as camera x object, so for an object that did not move, {@code MV_B x inverse(MV_A)}
- * equals the camera's own change, whatever the object is. Draws are matched across frames by what they draw (buffers,
- * texture, draw arguments); the delta most matched draws agree on is the camera motion, and draws that disagree
- * (characters, particles) are simply outvoted. Fed by the rewritten matrix, bind and draw calls; render thread only.
+ * Recovers the camera motion between frames without seeing a view matrix. The game builds each draw's modelview on the
+ * CPU as camera x object, so for an unmoved object {@code MV_B x inverse(MV_A)} is the camera's own change. Draws are
+ * matched across frames by what they draw; the delta most agree on is the camera motion and movers (characters,
+ * particles) are outvoted. Fed by the rewritten matrix, bind and draw calls; render thread only.
  * <p>
  * Matrices are column-major {@code double[16]} like OpenGL's.
  */
@@ -25,10 +24,8 @@ final class SkGfxCamera
   private static final double MIN_SHARE = 0.25;
   private static final double CLUSTER_TOLERANCE = 2e-3;
 
-  /** The camera change between the last two frames, and what a shader needs to reproject between them. */
   record Estimate (double[] delta, int pairs, int agreeing, double[] projection)
   {
-    /** True when enough draws agreed for the delta to be trusted. */
     boolean valid ()
     {
       return delta != null;
@@ -39,7 +36,7 @@ final class SkGfxCamera
   private double[] modelview = identity();
   private final ArrayDeque<double[]> modelviewStack = new ArrayDeque<>();
   private int arrayBuffer, elementBuffer, texture;
-  /** Frustum of the world pass: l, r, b, t, near, far; null while the current projection is orthographic. */
+  /** l, r, b, t, near, far; null while the projection is orthographic. */
   private double[] frustum;
   private double[] frameFrustum;
   private boolean worldDone;
@@ -124,7 +121,7 @@ final class SkGfxCamera
 
   void perspective (double l, double r, double b, double t, double n, double f)
   {
-    // glFrustum rejects these (GL_INVALID_VALUE) and keeps the old matrix; a stored one would divide by zero later.
+    // glFrustum rejects these and keeps the old matrix; storing one would divide by zero later.
     if (mode == PROJECTION && validFrustum(l, r, b, t, n, f)) frustum = new double[] {l, r, b, t, n, f};
   }
 
@@ -154,7 +151,6 @@ final class SkGfxCamera
     texture = id;
   }
 
-  /** A draw call in the world pass: remembers its modelview under what identifies it. */
   void draw (int primitive, int start, int end, int count, int type, long offset)
   {
     if (worldDone) return;
@@ -178,13 +174,11 @@ final class SkGfxCamera
     return key ^ (key >>> 29);
   }
 
-  /** The 3D world is drawn; later (HUD) draws are not part of the camera estimate. */
   void endWorld ()
   {
     worldDone = true;
   }
 
-  /** The frame is over: estimate the camera change since the previous frame, and start collecting the next. */
   void finishFrame ()
   {
     estimate = compute(previous, previousDuplicates, current, currentDuplicates, frameFrustum);
@@ -212,7 +206,6 @@ final class SkGfxCamera
 
     }
     if (deltas.size() < MIN_PAIRS || frustum == null) return new Estimate(null, deltas.size(), 0, frustum);
-    // Vote: the delta the most pairs agree with (within tolerance) is the camera.
     double[] best = null;
     int bestCount = 0;
     int step = Math.max(1, deltas.size() / 256);
@@ -240,7 +233,7 @@ final class SkGfxCamera
 
   private static boolean close (double[] x, double[] y)
   {
-    // Written so that a NaN difference is "not close": every ordered comparison with NaN is false.
+    // A NaN difference must be "not close": every ordered comparison with NaN is false.
     for (int i = 0; i < 16; i++) if (!(Math.abs(x[i] - y[i]) <= CLUSTER_TOLERANCE)) return false;
     return true;
   }
@@ -251,7 +244,6 @@ final class SkGfxCamera
     return true;
   }
 
-  // ---- matrix helpers (column-major)
 
   static double[] identity ()
   {
@@ -287,7 +279,7 @@ final class SkGfxCamera
     return r;
   }
 
-  /** Inverse of an affine matrix (last row 0 0 0 1); null when singular. */
+  /** Null when singular. */
   static double[] affineInverse (double[] m)
   {
     double a = m[0], b = m[4], c = m[8], d = m[1], e = m[5], f = m[9], g = m[2], h = m[6], i = m[10];
@@ -311,13 +303,13 @@ final class SkGfxCamera
   }
 
   /**
-   * The camera {@code s} of the way along its motion ({@code delta} to the power {@code s}): 0 is no motion, 1 is the
-   * whole step, 0.5 the halfway pose, so {@code step(d, s) x step(d, 1 - s) = d}. Null when {@code delta} is not close to
-   * rigid (scale, shear or a reflection) or turns by half a turn, in which case no in-between pose is trusted.
+   * The camera {@code s} of the way along its motion ({@code delta} to the power {@code s}), so
+   * {@code step(d, s) x step(d, 1 - s) = d}. Null when {@code delta} is not near rigid (scale, shear, reflection) or
+   * turns half a turn: no in-between pose is trusted.
    */
   static double[] step (double[] delta, double s)
   {
-    // Rotation part must be orthonormal (written so that NaN fails every test).
+    // Orthonormal (NaN must fail every test).
     double[] r = delta;
     for (int c = 0; c < 3; c++) {
       for (int k = c; k < 3; k++) {
@@ -325,15 +317,15 @@ final class SkGfxCamera
         if (!(Math.abs(dot - (c == k ? 1 : 0)) <= 0.02)) return null;
       }
     }
-    // ... and a rotation, not a reflection: an orthonormal matrix can also have determinant -1.
+    // A rotation, not a reflection (an orthonormal matrix can have determinant -1).
     double det = r[0] * (r[5] * r[10] - r[9] * r[6]) - r[4] * (r[1] * r[10] - r[9] * r[2])
       + r[8] * (r[1] * r[6] - r[5] * r[2]);
     if (!(det > 0.95)) return null;
     double trace = r[0] + r[5] + r[10];
     double ax = r[6] - r[9], ay = r[8] - r[2], az = r[1] - r[4];
     double n = Math.sqrt(ax * ax + ay * ay + az * az); // 2 sin(angle)
-    // atan2 is exact near 0 and half a turn, where acos of a float32-noisy trace is not: noise of 1e-6 on the
-    // diagonal alone would read as a rotation of 1.7e-3 rad about an axis that is only noise.
+    // atan2 is exact near 0 and half a turn, where acos of a float32-noisy trace is not: 1e-6 noise on the diagonal alone
+    // would read as a 1.7e-3 rad turn about a noise axis.
     double angle = Math.atan2(0.5 * n, 0.5 * (trace - 1));
     double tx = delta[12], ty = delta[13], tz = delta[14];
     double[] out = identity();
@@ -361,8 +353,8 @@ final class SkGfxCamera
     out[8] = ax * az * k + ay * sn;
     out[9] = ay * az * k - ax * sn;
     out[10] = az * az * k + c;
-    // Translation of delta^s: along the rotation axis it grows linearly, across it the geometric series
-    // (1 - e^(i s theta)) / (1 - e^(i theta)) turns and scales the perpendicular part.
+    // Along the rotation axis the translation grows linearly; across it, the geometric series (1 - e^(i s theta)) /
+    // (1 - e^(i theta)) turns and scales the perpendicular part.
     double along = tx * ax + ty * ay + tz * az;
     double px = tx - along * ax, py = ty - along * ay, pz = tz - along * az;
     double sinT = Math.sin(angle);
@@ -371,7 +363,6 @@ final class SkGfxCamera
     double denominator = 2 * oneMinusCosT; // 2 (1 - cos(theta)) = 4 sin^2(theta / 2)
     double cr = (k * oneMinusCosT + sn * sinT) / denominator;
     double ci = (k * sinT - sn * oneMinusCosT) / denominator;
-    // a x p turns the perpendicular part a quarter turn about the axis.
     double qx = ay * pz - az * py, qy = az * px - ax * pz, qz = ax * py - ay * px;
     out[12] = s * along * ax + cr * px + ci * qx;
     out[13] = s * along * ay + cr * py + ci * qy;
@@ -379,7 +370,6 @@ final class SkGfxCamera
     return out;
   }
 
-  /** The camera halfway along its motion; {@code halfStep(d) x halfStep(d) = d}. */
   static double[] halfStep (double[] delta)
   {
     return step(delta, 0.5);

@@ -9,34 +9,27 @@ import static org.lwjgl.opengl.GL20.*;
 import static org.lwjgl.opengl.GL30.*;
 
 /**
- * Per-pixel motion between the previous and the current real frame, for frame generation: what moves on its own
- * (knights, monsters, projectiles) is followed, not blended. Fragment shaders only (GLSL 1.20, no compute), so it runs on
- * the game's GL 2.1 compatibility context on every desktop platform.
+ * Per-pixel motion between the previous and current real frame, so what moves on its own (knights, monsters,
+ * projectiles) is followed, not blended. Fragment shaders only (GLSL 1.20) for the game's GL 2.1 compat context.
  * <p>
- * Each real frame the scene is reduced to a luma pyramid (1/4, 1/8, 1/16 of the scene size). From the coarsest level to
- * the finest, every pixel searches a few candidate displacements around the one inherited from the level above and keeps
- * the one whose 4x4 neighbourhood matches the previous frame best (plain coarse-to-fine block matching, the same principle
- * as AMD FidelityFX Optical Flow; written from scratch for GLSL 1.20, no code taken from it). The result is a backward
- * flow: the content at a pixel of the current frame was at {@code pixel + flow} in the previous one, in pixels of the
- * finest level, plus the match cost.
- * Generated frames then sample both real frames along that flow. Render thread only; any failure is the caller's cue to
- * stop using flow (the camera reprojection and the plain blend still work).
+ * The scene becomes a luma pyramid (1/4, 1/8, 1/16). Coarsest to finest, each pixel tries a few displacements around
+ * the inherited one and keeps the best 4x4 match against the previous frame (coarse-to-fine block matching, as in AMD
+ * FidelityFX Optical Flow; written from scratch, no code taken). The result is a backward flow in finest-level pixels
+ * plus the match cost: the content at a pixel was at {@code pixel + flow} in the previous frame.
+ * Render thread only; a failure is the cue to stop using flow (reprojection and plain blend still work).
  */
 final class SkGfxFlow
 {
-  /** {@code -Dskgfx.fg.flow=false} keeps frame generation on camera reprojection only. */
   static final boolean ENABLED = !"false".equalsIgnoreCase(System.getProperty("skgfx.fg.flow"));
 
   static final int LEVELS = 4;
   /**
-   * Candidate step sizes per level (index 0 is the finest), in that level's pixels. The first pass at the coarsest level
-   * tries every displacement within {@link #WIDE} pixels (a blurred picture offers local minima to a descent); the other
-   * passes only the eight neighbours of the inherited displacement.
+   * Candidate step sizes per level (0 = finest), in that level's pixels. The coarsest first pass tries every displacement
+   * within {@link #WIDE} (a blurred picture gives a descent local minima); the rest try the eight neighbours.
    */
   private static final float[][] STEPS = {{1f, 0.5f, 0.5f}, {1f, 0.5f}, {1f, 0.5f}, {1f}};
   private static final float WIDE = 3f;
 
-  /** A texture and the framebuffer that draws into it. */
   private static final class Target
   {
     int texture, framebuffer;
@@ -71,10 +64,10 @@ final class SkGfxFlow
 
   private int sourceWidth, sourceHeight;
   private final int[] width = new int[LEVELS], height = new int[LEVELS];
-  /** Luma pyramids, {@code luma[frame][level]}; {@code current} says which of the two is the newest frame's. */
+  /** {@code luma[frame][level]}; {@code current} says which frame is newest. */
   private final Target[][] luma = new Target[2][LEVELS];
   private int current;
-  /** Flow per level, two textures each: the search refines from one into the other. */
+  /** Two textures per level: the search refines from one into the other. */
   private final Target[][] flow = new Target[LEVELS][2];
   private int finalFlow;
   private boolean analyzed, hasPrevious, solved;
@@ -83,19 +76,16 @@ final class SkGfxFlow
   private int downTap, matchTexel, matchStep, matchScale, matchUse, matchRadius, matchCross;
   private int warpPhase, warpFlowTexel;
 
-  /** Whether the newest frame was analysed and the previous one is there too, so a flow can be solved. */
   boolean canSolve ()
   {
     return analyzed && hasPrevious;
   }
 
-  /** Whether the flow between the previous and the current frame has been solved this frame. */
   boolean solved ()
   {
     return solved;
   }
 
-  /** Reduces the current frame ({@code colorTexture}, {@code w x h}) to its luma pyramid. */
   void analyze (int colorTexture, int w, int h)
   {
     solved = false;
@@ -111,7 +101,7 @@ final class SkGfxFlow
         glViewport(0, 0, width[level], height[level]);
         int srcW = level == 0 ? sourceWidth : width[level - 1];
         int srcH = level == 0 ? sourceHeight : height[level - 1];
-        // Four bilinear taps one (level 0: 4 to 1) or half (2 to 1) source texel off centre average the whole block.
+        // Four bilinear taps one (level 0: 4 to 1) or half (2 to 1) texel off centre average the whole block.
         float tap = level == 0 ? 1f : 0.5f;
         glUniform2f(downTap, tap / srcW, tap / srcH);
         glBindTexture(GL_TEXTURE_2D, level == 0 ? colorTexture : luma[current][level - 1].texture);
@@ -123,7 +113,6 @@ final class SkGfxFlow
     }
   }
 
-  /** Solves the flow from the previous frame to the current one (after {@link #analyze}). */
   void solve ()
   {
     solved = false;
@@ -177,13 +166,13 @@ final class SkGfxFlow
     return (STEPS[level].length - 1) & 1;
   }
 
-  /** The finest flow (RG: pixels of the finest level, B: match cost); valid while {@link #solved()}. */
+  /** RG: finest-level pixels, B: match cost. */
   int flowTexture ()
   {
     return flow[0][finalFlow].texture;
   }
 
-  /** The newest frame becomes the previous one; call once per real frame, after its generated frames are drawn. */
+  /** Once per real frame, after its generated frames are drawn. */
   void swap ()
   {
     if (!analyzed) return;
@@ -194,9 +183,8 @@ final class SkGfxFlow
   }
 
   /**
-   * Binds the generated-frame pass: both real frames sampled along the flow, {@code phase} being the weight of the
-   * current frame (0 is the previous frame, 1 the current one). Where the two samples disagree (something appeared from
-   * behind something else, or the match was poor) the nearer real frame is shown as it is rather than a ghost of both.
+   * {@code phase} is the current frame's weight (0 previous, 1 current). Where the samples disagree (disocclusion, poor
+   * match) the nearer real frame is shown as is rather than a ghost of both.
    */
   void useWarp (float phase, int currentColor, int previousColor)
   {
@@ -222,7 +210,6 @@ final class SkGfxFlow
     glBindTexture(GL_TEXTURE_2D, currentColor);
   }
 
-  /** (Re)creates the targets for a scene of this size, and the programs the first time. */
   private void ensure (int w, int h)
   {
     if (downProgram == 0) {
@@ -284,13 +271,12 @@ final class SkGfxFlow
     hasPrevious = analyzed = solved = false;
   }
 
-  /** The scene size changed or the pipeline restarted: the previous frame is gone. */
+  /** The previous frame is gone. */
   void dispose ()
   {
     deleteTargets();
   }
 
-  /** Everything, programs included, goes back to GL. */
   void release ()
   {
     deleteTargets();
@@ -299,7 +285,7 @@ final class SkGfxFlow
     if (warpProgram != 0) { glDeleteProgram(warpProgram); warpProgram = 0; }
   }
 
-  /** The GL state the flow passes change, put back afterwards: the game caches its own and never expects ours. */
+  /** Put back afterwards: the game caches its own and never expects ours. */
   private record State (int program, int framebuffer)
   {
     static State save ()
@@ -341,9 +327,8 @@ final class SkGfxFlow
     """;
 
   /**
-   * One refinement of the flow at one level: the inherited displacement and its eight neighbours {@code uStep} pixels
-   * away compete on how well the 4x4 luma neighbourhood matches the previous frame there; ties go to the inherited one.
-   * Output: RG displacement (this level's pixels), B the winning match cost.
+   * The inherited displacement and its eight neighbours {@code uStep} away compete on the 4x4 luma match against the
+   * previous frame; ties go to the inherited one. Output: RG displacement, B winning cost.
    */
   private static final String MATCH_SOURCE = """
     #version 120
@@ -377,7 +362,7 @@ final class SkGfxFlow
       }
       vec2 best = pred;
       float bestCost = cost(uv, pred);
-      // A pixel the inherited displacement already explains (most of a mostly static scene) is left alone.
+      // A pixel the inherited displacement already explains (most of a static scene) is left alone.
       if (bestCost > 0.0025) {
         if (uUsePred > 0.5 && dot(pred, pred) > 0.0) {
           float c = cost(uv, vec2(0.0)) + 0.004;
@@ -406,8 +391,7 @@ final class SkGfxFlow
     uniform float uPhase;    // weight of the current frame
     void main() {
       vec2 uv = gl_TexCoord[0].st;
-      // The flow lives on the current frame's grid; this pixel of the in-between frame sits (1 - phase) of the way back
-      // along it, so read the flow there (one fixed-point step).
+      // The flow lives on the current frame's grid and this pixel sits (1 - phase) of the way back along it: read it there.
       vec3 f0 = texture2D(uFlow, uv).rgb;
       vec3 f = texture2D(uFlow, uv - (1.0 - uPhase) * f0.rg * uFlowTexel).rgb;
       vec2 b = f.rg * uFlowTexel;

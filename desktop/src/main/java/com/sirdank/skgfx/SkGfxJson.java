@@ -6,9 +6,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A small strict JSON reader for the agent's own settings file: objects become {@link Map}s, arrays {@link List}s,
- * numbers {@link Double}s, plus {@link String}, {@link Boolean} and {@code null}. The agent runs inside the game's JVM and
- * brings no libraries, so it reads its schema with this.
+ * Strict JSON reader for the agent's settings: objects become Maps, arrays Lists, numbers Doubles. The agent runs in
+ * the game's JVM and brings no libraries.
  */
 final class SkGfxJson
 {
@@ -20,7 +19,6 @@ final class SkGfxJson
     this.text = text;
   }
 
-  /** Parses a whole document; throws {@link IllegalArgumentException} on anything that is not valid JSON. */
   static Object parse (String text)
   {
     SkGfxJson reader = new SkGfxJson(text);
