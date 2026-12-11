@@ -21,333 +21,317 @@ import static org.lwjgl.opengl.GL30.*;
  * cue to stop using flow (reprojection and plain blend still work).
  */
 final class SkGfxFlow {
-  static final boolean ENABLED = !"false".equalsIgnoreCase(System.getProperty("skgfx.fg.flow"));
+    static final boolean ENABLED = !"false".equalsIgnoreCase(System.getProperty("skgfx.fg.flow"));
 
-  static final int LEVELS = 4;
+    static final int LEVELS = 4;
 
-  /**
-   * Candidate step sizes per level (0 = finest), in that level's pixels. The coarsest first pass
-   * tries every displacement within {@link #WIDE} (a blurred picture gives a descent local minima);
-   * the rest try the eight neighbours.
-   */
-  private static final float[][] STEPS = {{1f, 0.5f, 0.5f}, {1f, 0.5f}, {1f, 0.5f}, {1f}};
+    /**
+     * Candidate step sizes per level (0 = finest), in that level's pixels. The coarsest first pass
+     * tries every displacement within {@link #WIDE} (a blurred picture gives a descent local minima);
+     * the rest try the eight neighbours.
+     */
+    private static final float[][] STEPS = {{1f, 0.5f, 0.5f}, {1f, 0.5f}, {1f, 0.5f}, {1f}};
 
-  private static final float WIDE = 3f;
+    private static final float WIDE = 3f;
 
-  private static final class Target {
-    int texture, framebuffer;
+    private static final class Target {
+        int texture, framebuffer;
 
-    Target(int width, int height, int internalFormat, int format, int type) {
-      int saved = glGetInteger(GL_TEXTURE_BINDING_2D);
-      texture = glGenTextures();
-      glBindTexture(GL_TEXTURE_2D, texture);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-      glTexImage2D(
-          GL_TEXTURE_2D,
-          0,
-          internalFormat,
-          width,
-          height,
-          0,
-          format,
-          type,
-          (java.nio.ByteBuffer) null);
-      glBindTexture(GL_TEXTURE_2D, saved);
-      framebuffer = glGenFramebuffers();
-      glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
-      int status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-      if (status != GL_FRAMEBUFFER_COMPLETE) {
-        delete();
-        throw new IllegalStateException("flow target incomplete: 0x" + Integer.toHexString(status));
-      }
-    }
-
-    void delete() {
-      if (framebuffer != 0) {
-        glDeleteFramebuffers(framebuffer);
-        framebuffer = 0;
-      }
-      if (texture != 0) {
-        glDeleteTextures(texture);
-        texture = 0;
-      }
-    }
-  }
-
-  private int sourceWidth, sourceHeight;
-  private final int[] width = new int[LEVELS], height = new int[LEVELS];
-
-  /** {@code luma[frame][level]}; {@code current} says which frame is newest. */
-  private final Target[][] luma = new Target[2][LEVELS];
-
-  private int current;
-
-  /** Two textures per level: the search refines from one into the other. */
-  private final Target[][] flow = new Target[LEVELS][2];
-
-  private int finalFlow;
-  private boolean analyzed, hasPrevious, solved;
-  private int downProgram, matchProgram, warpProgram;
-  private int downTap, matchTexel, matchStep, matchScale, matchUse, matchRadius, matchCross;
-  private int warpPhase, warpFlowTexel;
-
-  boolean canSolve() {
-    return analyzed && hasPrevious;
-  }
-
-  boolean solved() {
-    return solved;
-  }
-
-  void analyze(int colorTexture, int w, int h) {
-    solved = false;
-    analyzed = false;
-    State state = State.save();
-    try {
-      ensure(w, h);
-      glUseProgram(downProgram);
-      glActiveTexture(GL_TEXTURE0);
-      for (int level = 0; level < LEVELS; level++) {
-        Target target = luma[current][level];
-        glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
-        glViewport(0, 0, width[level], height[level]);
-        int srcW = level == 0 ? sourceWidth : width[level - 1];
-        int srcH = level == 0 ? sourceHeight : height[level - 1];
-        // Four bilinear taps one (level 0: 4 to 1) or half (2 to 1) texel off centre average the
-        // whole block.
-        float tap = level == 0 ? 1f : 0.5f;
-        glUniform2f(downTap, tap / srcW, tap / srcH);
-        glBindTexture(GL_TEXTURE_2D, level == 0 ? colorTexture : luma[current][level - 1].texture);
-        SkGfxPipeline.drawFullScreenQuad();
-      }
-      analyzed = true;
-    } finally {
-      state.restore();
-    }
-  }
-
-  void solve() {
-    solved = false;
-    if (!canSolve()) return;
-    State state = State.save();
-    try {
-      glUseProgram(matchProgram);
-      int previous = current ^ 1;
-      for (int level = LEVELS - 1; level >= 0; level--) {
-        glViewport(0, 0, width[level], height[level]);
-        glUniform2f(matchTexel, 1f / width[level], 1f / height[level]);
-        float[] steps = STEPS[level];
-        for (int pass = 0; pass < steps.length; pass++) {
-          Target destination = flow[level][pass & 1];
-          int source;
-          float scale = 1f;
-          boolean use = true;
-          if (pass > 0) {
-            source = flow[level][(pass - 1) & 1].texture;
-          } else if (level < LEVELS - 1) {
-            source = flow[level + 1][finalIndex(level + 1)].texture;
-            scale = 2f; // the level above has half the pixels: its displacements double
-          } else {
-            source =
-                flow[level][1].texture; // bound but unused: the coarsest search starts from zero
-            use = false;
-          }
-          glBindFramebuffer(GL_FRAMEBUFFER, destination.framebuffer);
-          glUniform1f(matchStep, steps[pass]);
-          glUniform1f(matchScale, scale);
-          glUniform1f(matchUse, use ? 1f : 0f);
-          glUniform1f(matchRadius, level == LEVELS - 1 && pass == 0 ? WIDE : 1f);
-          glUniform1f(
-              matchCross,
-              steps[pass] < 1f
-                  ? 1f
-                  : 0f); // the sub-pixel passes only probe the four axis neighbours
-          glActiveTexture(GL_TEXTURE2);
-          glBindTexture(GL_TEXTURE_2D, source);
-          glActiveTexture(GL_TEXTURE1);
-          glBindTexture(GL_TEXTURE_2D, luma[previous][level].texture);
-          glActiveTexture(GL_TEXTURE0);
-          glBindTexture(GL_TEXTURE_2D, luma[current][level].texture);
-          SkGfxPipeline.drawFullScreenQuad();
+        Target(int width, int height, int internalFormat, int format, int type) {
+            int saved = glGetInteger(GL_TEXTURE_BINDING_2D);
+            texture = glGenTextures();
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, (java.nio.ByteBuffer) null);
+            glBindTexture(GL_TEXTURE_2D, saved);
+            framebuffer = glGenFramebuffers();
+            glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+            int status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            if (status != GL_FRAMEBUFFER_COMPLETE) {
+                delete();
+                throw new IllegalStateException("flow target incomplete: 0x" + Integer.toHexString(status));
+            }
         }
-      }
-      finalFlow = finalIndex(0);
-      solved = true;
-    } finally {
-      state.restore();
-    }
-  }
 
-  private static int finalIndex(int level) {
-    return (STEPS[level].length - 1) & 1;
-  }
-
-  /** RG: finest-level pixels, B: match cost. */
-  int flowTexture() {
-    return flow[0][finalFlow].texture;
-  }
-
-  /** Once per real frame, after its generated frames are drawn. */
-  void swap() {
-    if (!analyzed) return;
-    current ^= 1;
-    hasPrevious = true;
-    analyzed = false;
-    solved = false;
-  }
-
-  /**
-   * {@code phase} is the current frame's weight (0 previous, 1 current). Where the samples disagree
-   * (disocclusion, poor match) the nearer real frame is shown as is rather than a ghost of both.
-   */
-  void useWarp(float phase, int currentColor, int previousColor) {
-    if (warpProgram == 0) {
-      warpProgram = SkGfxPipeline.program(SkGfxPipeline.VERTEX_SOURCE, WARP_SOURCE);
-      int saved = glGetInteger(GL_CURRENT_PROGRAM);
-      glUseProgram(warpProgram);
-      glUniform1i(glGetUniformLocation(warpProgram, "uCur"), 0);
-      glUniform1i(glGetUniformLocation(warpProgram, "uPrev"), 1);
-      glUniform1i(glGetUniformLocation(warpProgram, "uFlow"), 2);
-      glUseProgram(saved);
-      warpPhase = glGetUniformLocation(warpProgram, "uPhase");
-      warpFlowTexel = glGetUniformLocation(warpProgram, "uFlowTexel");
-    }
-    glUseProgram(warpProgram);
-    glUniform1f(warpPhase, phase);
-    glUniform2f(warpFlowTexel, 1f / width[0], 1f / height[0]);
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, flowTexture());
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, previousColor);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, currentColor);
-  }
-
-  private void ensure(int w, int h) {
-    if (downProgram == 0) {
-      downProgram = SkGfxPipeline.program(SkGfxPipeline.VERTEX_SOURCE, DOWN_SOURCE);
-      matchProgram = SkGfxPipeline.program(SkGfxPipeline.VERTEX_SOURCE, MATCH_SOURCE);
-      int saved = glGetInteger(GL_CURRENT_PROGRAM);
-      glUseProgram(downProgram);
-      glUniform1i(glGetUniformLocation(downProgram, "uTex"), 0);
-      downTap = glGetUniformLocation(downProgram, "uTap");
-      glUseProgram(matchProgram);
-      glUniform1i(glGetUniformLocation(matchProgram, "uCur"), 0);
-      glUniform1i(glGetUniformLocation(matchProgram, "uPrev"), 1);
-      glUniform1i(glGetUniformLocation(matchProgram, "uPred"), 2);
-      matchTexel = glGetUniformLocation(matchProgram, "uTexel");
-      matchStep = glGetUniformLocation(matchProgram, "uStep");
-      matchScale = glGetUniformLocation(matchProgram, "uPredScale");
-      matchUse = glGetUniformLocation(matchProgram, "uUsePred");
-      matchRadius = glGetUniformLocation(matchProgram, "uRadius");
-      matchCross = glGetUniformLocation(matchProgram, "uCross");
-      glUseProgram(saved);
-    }
-    if (luma[0][0] != null && w == sourceWidth && h == sourceHeight) return;
-    deleteTargets();
-    sourceWidth = w;
-    sourceHeight = h;
-    try {
-      width[0] = Math.max(1, w / 4);
-      height[0] = Math.max(1, h / 4);
-      for (int level = 1; level < LEVELS; level++) {
-        width[level] = Math.max(1, width[level - 1] / 2);
-        height[level] = Math.max(1, height[level - 1] / 2);
-      }
-      for (int level = 0; level < LEVELS; level++) {
-        for (int frame = 0; frame < 2; frame++) {
-          luma[frame][level] =
-              new Target(width[level], height[level], GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
+        void delete() {
+            if (framebuffer != 0) {
+                glDeleteFramebuffers(framebuffer);
+                framebuffer = 0;
+            }
+            if (texture != 0) {
+                glDeleteTextures(texture);
+                texture = 0;
+            }
         }
-        for (int i = 0; i < 2; i++) {
-          flow[level][i] = new Target(width[level], height[level], GL_RGBA16F, GL_RGBA, GL_FLOAT);
+    }
+
+    private int sourceWidth, sourceHeight;
+    private final int[] width = new int[LEVELS], height = new int[LEVELS];
+
+    /** {@code luma[frame][level]}; {@code current} says which frame is newest. */
+    private final Target[][] luma = new Target[2][LEVELS];
+
+    private int current;
+
+    /** Two textures per level: the search refines from one into the other. */
+    private final Target[][] flow = new Target[LEVELS][2];
+
+    private int finalFlow;
+    private boolean analyzed, hasPrevious, solved;
+    private int downProgram, matchProgram, warpProgram;
+    private int downTap, matchTexel, matchStep, matchScale, matchUse, matchRadius, matchCross;
+    private int warpPhase, warpFlowTexel;
+
+    boolean canSolve() {
+        return analyzed && hasPrevious;
+    }
+
+    boolean solved() {
+        return solved;
+    }
+
+    void analyze(int colorTexture, int w, int h) {
+        solved = false;
+        analyzed = false;
+        State state = State.save();
+        try {
+            ensure(w, h);
+            glUseProgram(downProgram);
+            glActiveTexture(GL_TEXTURE0);
+            for (int level = 0; level < LEVELS; level++) {
+                Target target = luma[current][level];
+                glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
+                glViewport(0, 0, width[level], height[level]);
+                int srcW = level == 0 ? sourceWidth : width[level - 1];
+                int srcH = level == 0 ? sourceHeight : height[level - 1];
+                // Four bilinear taps one (level 0: 4 to 1) or half (2 to 1) texel off centre average the
+                // whole block.
+                float tap = level == 0 ? 1f : 0.5f;
+                glUniform2f(downTap, tap / srcW, tap / srcH);
+                glBindTexture(GL_TEXTURE_2D, level == 0 ? colorTexture : luma[current][level - 1].texture);
+                SkGfxPipeline.drawFullScreenQuad();
+            }
+            analyzed = true;
+        } finally {
+            state.restore();
         }
-      }
-    } catch (RuntimeException e) {
-      deleteTargets();
-      throw e;
     }
-    current = 0;
-  }
 
-  private void deleteTargets() {
-    for (int level = 0; level < LEVELS; level++) {
-      for (int frame = 0; frame < 2; frame++) {
-        if (luma[frame][level] != null) {
-          luma[frame][level].delete();
-          luma[frame][level] = null;
+    void solve() {
+        solved = false;
+        if (!canSolve()) return;
+        State state = State.save();
+        try {
+            glUseProgram(matchProgram);
+            int previous = current ^ 1;
+            for (int level = LEVELS - 1; level >= 0; level--) {
+                glViewport(0, 0, width[level], height[level]);
+                glUniform2f(matchTexel, 1f / width[level], 1f / height[level]);
+                float[] steps = STEPS[level];
+                for (int pass = 0; pass < steps.length; pass++) {
+                    Target destination = flow[level][pass & 1];
+                    int source;
+                    float scale = 1f;
+                    boolean use = true;
+                    if (pass > 0) {
+                        source = flow[level][(pass - 1) & 1].texture;
+                    } else if (level < LEVELS - 1) {
+                        source = flow[level + 1][finalIndex(level + 1)].texture;
+                        scale = 2f; // the level above has half the pixels: its displacements double
+                    } else {
+                        source = flow[level][1].texture; // bound but unused: the coarsest search starts from zero
+                        use = false;
+                    }
+                    glBindFramebuffer(GL_FRAMEBUFFER, destination.framebuffer);
+                    glUniform1f(matchStep, steps[pass]);
+                    glUniform1f(matchScale, scale);
+                    glUniform1f(matchUse, use ? 1f : 0f);
+                    glUniform1f(matchRadius, level == LEVELS - 1 && pass == 0 ? WIDE : 1f);
+                    glUniform1f(
+                            matchCross,
+                            steps[pass] < 1f ? 1f : 0f); // the sub-pixel passes only probe the four axis neighbours
+                    glActiveTexture(GL_TEXTURE2);
+                    glBindTexture(GL_TEXTURE_2D, source);
+                    glActiveTexture(GL_TEXTURE1);
+                    glBindTexture(GL_TEXTURE_2D, luma[previous][level].texture);
+                    glActiveTexture(GL_TEXTURE0);
+                    glBindTexture(GL_TEXTURE_2D, luma[current][level].texture);
+                    SkGfxPipeline.drawFullScreenQuad();
+                }
+            }
+            finalFlow = finalIndex(0);
+            solved = true;
+        } finally {
+            state.restore();
         }
-      }
-      for (int i = 0; i < 2; i++) {
-        if (flow[level][i] != null) {
-          flow[level][i].delete();
-          flow[level][i] = null;
+    }
+
+    private static int finalIndex(int level) {
+        return (STEPS[level].length - 1) & 1;
+    }
+
+    /** RG: finest-level pixels, B: match cost. */
+    int flowTexture() {
+        return flow[0][finalFlow].texture;
+    }
+
+    /** Once per real frame, after its generated frames are drawn. */
+    void swap() {
+        if (!analyzed) return;
+        current ^= 1;
+        hasPrevious = true;
+        analyzed = false;
+        solved = false;
+    }
+
+    /**
+     * {@code phase} is the current frame's weight (0 previous, 1 current). Where the samples disagree
+     * (disocclusion, poor match) the nearer real frame is shown as is rather than a ghost of both.
+     */
+    void useWarp(float phase, int currentColor, int previousColor) {
+        if (warpProgram == 0) {
+            warpProgram = SkGfxPipeline.program(SkGfxPipeline.VERTEX_SOURCE, WARP_SOURCE);
+            int saved = glGetInteger(GL_CURRENT_PROGRAM);
+            glUseProgram(warpProgram);
+            glUniform1i(glGetUniformLocation(warpProgram, "uCur"), 0);
+            glUniform1i(glGetUniformLocation(warpProgram, "uPrev"), 1);
+            glUniform1i(glGetUniformLocation(warpProgram, "uFlow"), 2);
+            glUseProgram(saved);
+            warpPhase = glGetUniformLocation(warpProgram, "uPhase");
+            warpFlowTexel = glGetUniformLocation(warpProgram, "uFlowTexel");
         }
-      }
-    }
-    sourceWidth = sourceHeight = 0;
-    hasPrevious = analyzed = solved = false;
-  }
-
-  /** The previous frame is gone. */
-  void dispose() {
-    deleteTargets();
-  }
-
-  void release() {
-    deleteTargets();
-    if (downProgram != 0) {
-      glDeleteProgram(downProgram);
-      downProgram = 0;
-    }
-    if (matchProgram != 0) {
-      glDeleteProgram(matchProgram);
-      matchProgram = 0;
-    }
-    if (warpProgram != 0) {
-      glDeleteProgram(warpProgram);
-      warpProgram = 0;
-    }
-  }
-
-  /** Put back afterwards: the game caches its own and never expects ours. */
-  private record State(int program, int framebuffer) {
-    static State save() {
-      glPushAttrib(
-          GL_ENABLE_BIT
-              | GL_COLOR_BUFFER_BIT
-              | GL_DEPTH_BUFFER_BIT
-              | GL_TEXTURE_BIT
-              | GL_CURRENT_BIT
-              | GL_VIEWPORT_BIT
-              | GL_SCISSOR_BIT
-              | GL_STENCIL_BUFFER_BIT);
-      State state =
-          new State(glGetInteger(GL_CURRENT_PROGRAM), glGetInteger(GL_FRAMEBUFFER_BINDING));
-      glDisable(GL_DEPTH_TEST);
-      glDisable(GL_STENCIL_TEST);
-      glDisable(GL_SCISSOR_TEST);
-      glDisable(GL_BLEND);
-      glDisable(GL_ALPHA_TEST);
-      glDisable(GL_CULL_FACE);
-      glColorMask(true, true, true, true);
-      return state;
+        glUseProgram(warpProgram);
+        glUniform1f(warpPhase, phase);
+        glUniform2f(warpFlowTexel, 1f / width[0], 1f / height[0]);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, flowTexture());
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, previousColor);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, currentColor);
     }
 
-    void restore() {
-      glActiveTexture(GL_TEXTURE0);
-      glUseProgram(program);
-      glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-      glPopAttrib();
+    private void ensure(int w, int h) {
+        if (downProgram == 0) {
+            downProgram = SkGfxPipeline.program(SkGfxPipeline.VERTEX_SOURCE, DOWN_SOURCE);
+            matchProgram = SkGfxPipeline.program(SkGfxPipeline.VERTEX_SOURCE, MATCH_SOURCE);
+            int saved = glGetInteger(GL_CURRENT_PROGRAM);
+            glUseProgram(downProgram);
+            glUniform1i(glGetUniformLocation(downProgram, "uTex"), 0);
+            downTap = glGetUniformLocation(downProgram, "uTap");
+            glUseProgram(matchProgram);
+            glUniform1i(glGetUniformLocation(matchProgram, "uCur"), 0);
+            glUniform1i(glGetUniformLocation(matchProgram, "uPrev"), 1);
+            glUniform1i(glGetUniformLocation(matchProgram, "uPred"), 2);
+            matchTexel = glGetUniformLocation(matchProgram, "uTexel");
+            matchStep = glGetUniformLocation(matchProgram, "uStep");
+            matchScale = glGetUniformLocation(matchProgram, "uPredScale");
+            matchUse = glGetUniformLocation(matchProgram, "uUsePred");
+            matchRadius = glGetUniformLocation(matchProgram, "uRadius");
+            matchCross = glGetUniformLocation(matchProgram, "uCross");
+            glUseProgram(saved);
+        }
+        if (luma[0][0] != null && w == sourceWidth && h == sourceHeight) return;
+        deleteTargets();
+        sourceWidth = w;
+        sourceHeight = h;
+        try {
+            width[0] = Math.max(1, w / 4);
+            height[0] = Math.max(1, h / 4);
+            for (int level = 1; level < LEVELS; level++) {
+                width[level] = Math.max(1, width[level - 1] / 2);
+                height[level] = Math.max(1, height[level - 1] / 2);
+            }
+            for (int level = 0; level < LEVELS; level++) {
+                for (int frame = 0; frame < 2; frame++) {
+                    luma[frame][level] = new Target(width[level], height[level], GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
+                }
+                for (int i = 0; i < 2; i++) {
+                    flow[level][i] = new Target(width[level], height[level], GL_RGBA16F, GL_RGBA, GL_FLOAT);
+                }
+            }
+        } catch (RuntimeException e) {
+            deleteTargets();
+            throw e;
+        }
+        current = 0;
     }
-  }
 
-  private static final String DOWN_SOURCE =
-      """
+    private void deleteTargets() {
+        for (int level = 0; level < LEVELS; level++) {
+            for (int frame = 0; frame < 2; frame++) {
+                if (luma[frame][level] != null) {
+                    luma[frame][level].delete();
+                    luma[frame][level] = null;
+                }
+            }
+            for (int i = 0; i < 2; i++) {
+                if (flow[level][i] != null) {
+                    flow[level][i].delete();
+                    flow[level][i] = null;
+                }
+            }
+        }
+        sourceWidth = sourceHeight = 0;
+        hasPrevious = analyzed = solved = false;
+    }
+
+    /** The previous frame is gone. */
+    void dispose() {
+        deleteTargets();
+    }
+
+    void release() {
+        deleteTargets();
+        if (downProgram != 0) {
+            glDeleteProgram(downProgram);
+            downProgram = 0;
+        }
+        if (matchProgram != 0) {
+            glDeleteProgram(matchProgram);
+            matchProgram = 0;
+        }
+        if (warpProgram != 0) {
+            glDeleteProgram(warpProgram);
+            warpProgram = 0;
+        }
+    }
+
+    /** Put back afterwards: the game caches its own and never expects ours. */
+    private record State(int program, int framebuffer) {
+        static State save() {
+            glPushAttrib(GL_ENABLE_BIT
+                    | GL_COLOR_BUFFER_BIT
+                    | GL_DEPTH_BUFFER_BIT
+                    | GL_TEXTURE_BIT
+                    | GL_CURRENT_BIT
+                    | GL_VIEWPORT_BIT
+                    | GL_SCISSOR_BIT
+                    | GL_STENCIL_BUFFER_BIT);
+            State state = new State(glGetInteger(GL_CURRENT_PROGRAM), glGetInteger(GL_FRAMEBUFFER_BINDING));
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_STENCIL_TEST);
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_BLEND);
+            glDisable(GL_ALPHA_TEST);
+            glDisable(GL_CULL_FACE);
+            glColorMask(true, true, true, true);
+            return state;
+        }
+
+        void restore() {
+            glActiveTexture(GL_TEXTURE0);
+            glUseProgram(program);
+            glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+            glPopAttrib();
+        }
+    }
+
+    private static final String DOWN_SOURCE = """
       #version 120
       uniform sampler2D uTex;
       uniform vec2 uTap; // offset of the four taps, in source texels
@@ -361,13 +345,12 @@ final class SkGfxFlow {
       }
       """;
 
-  /**
-   * The inherited displacement and its eight neighbours {@code uStep} away compete on the 4x4 luma
-   * match against the previous frame; ties go to the inherited one. Output: RG displacement, B
-   * winning cost.
-   */
-  private static final String MATCH_SOURCE =
-      """
+    /**
+     * The inherited displacement and its eight neighbours {@code uStep} away compete on the 4x4 luma
+     * match against the previous frame; ties go to the inherited one. Output: RG displacement, B
+     * winning cost.
+     */
+    private static final String MATCH_SOURCE = """
       #version 120
       uniform sampler2D uCur;
       uniform sampler2D uPrev;
@@ -419,8 +402,7 @@ final class SkGfxFlow {
       }
       """;
 
-  private static final String WARP_SOURCE =
-      """
+    private static final String WARP_SOURCE = """
       #version 120
       uniform sampler2D uCur;
       uniform sampler2D uPrev;

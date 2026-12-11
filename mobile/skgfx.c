@@ -75,9 +75,7 @@ static int scaled_dim(int n, int pm) {
     return v < 1 ? 1 : v;
 }
 
-static int cfg_wanted(void) {
-    return atomic_load(&cfg_enabled) || atomic_load(&cfg_fx);
-}
+static int cfg_wanted(void) { return atomic_load(&cfg_enabled) || atomic_load(&cfg_fx); }
 
 // The HUD gets its own full-resolution layer only when Sharp HUD is on and the scene is smaller than the window. The
 // shader effects never change this (nor the size the game is told): see skgfx_believed_size in skgfx.h.
@@ -88,31 +86,22 @@ static int hud_effective(int nw, int nh) {
 
 void skgfx_set_config(int enabled, float scale, float sharpen, int hud) {
     // A NaN passes every comparison below and would reach an int cast (undefined behaviour): use the defaults.
-    if (scale != scale)
-        scale = 1.0f;
-    if (sharpen != sharpen)
-        sharpen = 0.0f;
-    if (scale < 0.25f)
-        scale = 0.25f;
-    if (scale > 1.0f)
-        scale = 1.0f;
-    if (sharpen < 0.0f)
-        sharpen = 0.0f;
-    if (sharpen > 1.0f)
-        sharpen = 1.0f;
+    if (scale != scale) scale = 1.0f;
+    if (sharpen != sharpen) sharpen = 0.0f;
+    if (scale < 0.25f) scale = 0.25f;
+    if (scale > 1.0f) scale = 1.0f;
+    if (sharpen < 0.0f) sharpen = 0.0f;
+    if (sharpen > 1.0f) sharpen = 1.0f;
     atomic_store(&cfg_scale_pm, (int)(scale * 1000.0f + 0.5f));
     atomic_store(&cfg_sharp_pm, (int)(sharpen * 1000.0f + 0.5f));
     atomic_store(&cfg_hud, hud != 0);
     atomic_store(&cfg_enabled, enabled != 0);
 }
 
-void skgfx_set_fx(int on) {
-    atomic_store(&cfg_fx, on != 0);
-}
+void skgfx_set_fx(int on) { atomic_store(&cfg_fx, on != 0); }
 
 void skgfx_believed_size(int nw, int nh, int *bw, int *bh) {
-    if (!bw || !bh)
-        return;
+    if (!bw || !bh) return;
     // A surface that is gone or not laid out yet reports 0 x 0: there is nothing to scale, so the platform's own
     // numbers are returned unchanged (scaled_dim would turn 0 into 1 and the scale factor into infinity).
     if (nw <= 0 || nh <= 0 || !cfg_wanted() || atomic_load(&cfg_failed)) {
@@ -130,13 +119,9 @@ void skgfx_believed_size(int nw, int nh, int *bw, int *bh) {
     }
 }
 
-uint64_t skgfx_frames(void) {
-    return atomic_load(&frame_count);
-}
+uint64_t skgfx_frames(void) { return atomic_load(&frame_count); }
 
-int skgfx_wanted(void) {
-    return cfg_wanted() && !atomic_load(&cfg_failed);
-}
+int skgfx_wanted(void) { return cfg_wanted() && !atomic_load(&cfg_failed); }
 
 // kind: TARGET_DEPTH_RB (colour and a depth/stencil renderbuffer, what the game draws into), TARGET_COLOR (colour only,
 // for the effect passes) or TARGET_DEPTH_TEX (colour and the depth/stencil as a texture, which the effects sample).
@@ -193,8 +178,7 @@ static int drain_errors(const char *where) {
     int n = 0;
     GLenum first = GL_NO_ERROR, e;
     while ((e = glGetError()) != GL_NO_ERROR && n < 16) {
-        if (!n)
-            first = e;
+        if (!n) first = e;
         n++;
     }
     if (n && !g.errors_logged) {
@@ -208,8 +192,7 @@ static int drain_errors(const char *where) {
 // calls can make a following drain_errors() fail the pass.
 static void clear_pending_errors(void) {
     int n = 0;
-    while (glGetError() != GL_NO_ERROR && n < 16)
-        n++;
+    while (glGetError() != GL_NO_ERROR && n < 16) n++;
 }
 
 static const char *VERT_SRC =
@@ -276,10 +259,8 @@ static GLuint compile(GLenum type, const char *src) {
 static GLuint link_program(const char *frag) {
     GLuint v = compile(GL_VERTEX_SHADER, VERT_SRC), f = compile(GL_FRAGMENT_SHADER, frag);
     if (!v || !f) {
-        if (v)
-            glDeleteShader(v);
-        if (f)
-            glDeleteShader(f);
+        if (v) glDeleteShader(v);
+        if (f) glDeleteShader(f);
         return 0;
     }
     GLuint p = glCreateProgram();
@@ -447,11 +428,9 @@ static struct {
 // Column-major glFrustum-style matrix to l, r, b, t, near, far; 0 for anything else (ortho, identity, mirrored).
 static int frustum_of(const GLfloat m[16], float out[6]) {
     double m0 = m[0], m5 = m[5], m8 = m[8], m9 = m[9], m10 = m[10], m11 = m[11], m14 = m[14], m15 = m[15];
-    if (m11 != -1.0 || m15 != 0.0 || !(m0 > 0.0) || !(m5 > 0.0))
-        return 0;
+    if (m11 != -1.0 || m15 != 0.0 || !(m0 > 0.0) || !(m5 > 0.0)) return 0;
     double n = m14 / (m10 - 1.0), f = m14 / (m10 + 1.0);
-    if (!(n > 0.0) || !(f > n) || !isfinite(f))
-        return 0;
+    if (!(n > 0.0) || !(f > n) || !isfinite(f)) return 0;
     out[0] = (float)(n * (m8 - 1.0) / m0);
     out[1] = (float)(n * (m8 + 1.0) / m0);
     out[2] = (float)(n * (m9 - 1.0) / m5);
@@ -482,15 +461,13 @@ static int target_resize(target_t *t, int w, int h, int kind) {
     glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->tex, 0);
     if (kind == TARGET_DEPTH_RB) {
-        if (!t->depth)
-            glGenRenderbuffers(1, &t->depth);
+        if (!t->depth) glGenRenderbuffers(1, &t->depth);
         glBindRenderbuffer(GL_RENDERBUFFER, t->depth);
         glRenderbufferStorage(GL_RENDERBUFFER, g.packed_ds ? GL_DEPTH24_STENCIL8_OES : GL_DEPTH_COMPONENT16, w, h);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t->depth);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g.packed_ds ? t->depth : 0);
     } else if (kind == TARGET_DEPTH_TEX) {
-        if (!t->dtex)
-            glGenTextures(1, &t->dtex);
+        if (!t->dtex) glGenTextures(1, &t->dtex);
         glBindTexture(GL_TEXTURE_2D, t->dtex);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -520,40 +497,28 @@ static int target_resize(target_t *t, int w, int h, int kind) {
 }
 
 static void target_free(target_t *t) {
-    if (t->fbo)
-        glDeleteFramebuffers(1, &t->fbo);
-    if (t->tex)
-        glDeleteTextures(1, &t->tex);
-    if (t->depth)
-        glDeleteRenderbuffers(1, &t->depth);
-    if (t->dtex)
-        glDeleteTextures(1, &t->dtex);
+    if (t->fbo) glDeleteFramebuffers(1, &t->fbo);
+    if (t->tex) glDeleteTextures(1, &t->tex);
+    if (t->depth) glDeleteRenderbuffers(1, &t->depth);
+    if (t->dtex) glDeleteTextures(1, &t->dtex);
     memset(t, 0, sizeof *t);
 }
 
-static int round_pos(GLint v, float f) {
-    return (int)(v * f + (v < 0 ? -0.5f : 0.5f));
-}
+static int round_pos(GLint v, float f) { return (int)(v * f + (v < 0 ? -0.5f : 0.5f)); }
 // A viewport or scissor may be empty (an empty scissor clips everything): zero stays zero, a real size never
 // rounds to nothing. (Targets are never empty: scaled_dim.)
 static int round_size(GLsizei v, float f) {
-    if (v <= 0)
-        return (int)v;
+    if (v <= 0) return (int)v;
     int r = (int)(v * f + 0.5f);
     return r < 1 ? 1 : r;
 }
 
 // Alpha accumulates as coverage (over), except under additive blending (destination ONE covers nothing).
-static GLenum coverage_src_alpha(GLenum dfactor) {
-    return dfactor == GL_ONE ? GL_ZERO : GL_ONE;
-}
-static GLenum coverage_dst_alpha(GLenum dfactor) {
-    return dfactor == GL_ONE ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA;
-}
+static GLenum coverage_src_alpha(GLenum dfactor) { return dfactor == GL_ONE ? GL_ZERO : GL_ONE; }
+static GLenum coverage_dst_alpha(GLenum dfactor) { return dfactor == GL_ONE ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA; }
 
 static void h_draw(int depth_test) {
-    if (!depth_test)
-        return;
+    if (!depth_test) return;
     g.world_draws++;
     // The world's projection, from gl4es' own matrix (cheap: a copy), every few depth-tested draws.
     if (g.fx_active && g.glGetFloatv_gl4es && (g.world_draws & 15) == 1) {
@@ -568,8 +533,7 @@ static void h_draw(int depth_test) {
 }
 
 static void h_viewport(int on_default, GLint *x, GLint *y, GLsizei *w, GLsizei *h) {
-    if (g.bypass || !on_default)
-        return;
+    if (g.bypass || !on_default) return;
     g.bvx = *x;
     g.bvy = *y;
     g.bvw = *w;
@@ -584,8 +548,7 @@ static void h_viewport(int on_default, GLint *x, GLint *y, GLsizei *w, GLsizei *
 }
 
 static void h_scissor(int on_default, GLint *x, GLint *y, GLsizei *w, GLsizei *h) {
-    if (g.bypass || !on_default)
-        return;
+    if (g.bypass || !on_default) return;
     g.bsx = *x;
     g.bsy = *y;
     g.bsw = *w;
@@ -651,8 +614,7 @@ static void begin_ui(void) {
     glStencilMaskSeparate(GL_BACK, (GLuint)smask_back);
     glDepthMask(dmask);
     glColorMask(cmask[0], cmask[1], cmask[2], cmask[3]);
-    if (scissor)
-        glEnable(GL_SCISSOR_TEST);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
     drain_errors("HUD begin");
     // The game believes its viewport and scissor are unchanged and will not issue them again: the scene's were
     // scaled, so put back what it set (the whole window when it never set a viewport).
@@ -661,47 +623,37 @@ static void begin_ui(void) {
         g.glViewport(g.bvx, g.bvy, g.bvw, g.bvh);
     else
         g.glViewport(0, 0, g.nw, g.nh);
-    if (g.have_sc)
-        g.glScissor(g.bsx, g.bsy, g.bsw, g.bsh);
+    if (g.have_sc) g.glScissor(g.bsx, g.bsy, g.bsw, g.bsh);
     g.bypass = 0;
     g.ui_active = 1;
     g.glBlendFuncSeparate(g.bblend_s, g.bblend_d, coverage_src_alpha(g.bblend_d), coverage_dst_alpha(g.bblend_d));
 }
 
 static void h_ortho(double l, double r, double b, double t, int on_default) {
-    if (!g.engaged || g.ui_active || !on_default)
-        return;
-    if (g.world_draws < MIN_WORLD_DRAWS)
-        return;
+    if (!g.engaged || g.ui_active || !on_default) return;
+    if (g.world_draws < MIN_WORLD_DRAWS) return;
     double w = r - l, h = t - b;
     if (g.hud_eff) {
-        if (g.hud_broken)
-            return;
-        if (w < g.nw - 1.5 || w > g.nw + 1.5 || h < g.nh - 1.5 || h > g.nh + 1.5)
-            return;
+        if (g.hud_broken) return;
+        if (w < g.nw - 1.5 || w > g.nw + 1.5 || h < g.nh - 1.5 || h > g.nh + 1.5) return;
         begin_ui();
         return;
     }
     // No HUD layer: the HUD draws into the scene, so the effects run on the finished scene here, before it.
-    if (!g.fx_active || g.fx_done)
-        return;
-    if (w < g.scene.w - 1.5 || w > g.scene.w + 1.5 || h < g.scene.h - 1.5 || h > g.scene.h + 1.5)
-        return;
+    if (!g.fx_active || g.fx_done) return;
+    if (w < g.scene.w - 1.5 || w > g.scene.w + 1.5 || h < g.scene.h - 1.5 || h > g.scene.h + 1.5) return;
     fx_in_scene();
 }
 
 static void apply_game_state(void) {
     g.bypass = 1;
-    if (g.have_vp)
-        g.glViewport(g.bvx, g.bvy, g.bvw, g.bvh);
-    if (g.have_sc)
-        g.glScissor(g.bsx, g.bsy, g.bsw, g.bsh);
+    if (g.have_vp) g.glViewport(g.bvx, g.bvy, g.bvw, g.bvh);
+    if (g.have_sc) g.glScissor(g.bsx, g.bsy, g.bsw, g.bsh);
     g.bypass = 0;
 }
 
 static void apply_scene_state(void) {
-    if (!g.engaged || !g.hud_eff || g.ui_active)
-        return;
+    if (!g.engaged || !g.hud_eff || g.ui_active) return;
     g.bypass = 1;
     if (g.have_vp)
         g.glViewport(round_pos(g.bvx, g.fx), round_pos(g.bvy, g.fy), round_size(g.bvw, g.fx), round_size(g.bvh, g.fy));
@@ -718,10 +670,8 @@ static void disengage(unsigned window_fbo) {
         g.set_main_fb(window_fbo);
         // Whatever the hooks changed behind the game's back goes back to what it believes: its plain blend function
         // after the HUD layer, and its own (unscaled) viewport and scissor after the scene's scaled ones.
-        if (g.ui_active)
-            g.glBlendFunc(g.bblend_s, g.bblend_d);
-        if (g.hud_eff && !g.ui_active)
-            apply_game_state();
+        if (g.ui_active) g.glBlendFunc(g.bblend_s, g.bblend_d);
+        if (g.hud_eff && !g.ui_active) apply_game_state();
     }
     g.engaged = 0;
     g.ui_active = 0;
@@ -738,14 +688,11 @@ static void fail(unsigned window_fbo, const char *why) {
 }
 
 static void reconfigure(unsigned window_fbo, int nw, int nh) {
-    if (!g.ready)
-        return;
+    if (!g.ready) return;
     // A 0 x 0 surface (backgrounded, mid-rotation): build nothing until the next frame's size.
-    if (nw <= 0 || nh <= 0)
-        return;
+    if (nw <= 0 || nh <= 0) return;
     if (!cfg_wanted() || atomic_load(&cfg_failed)) {
-        if (g.engaged)
-            disengage(window_fbo);
+        if (g.engaged) disengage(window_fbo);
         return;
     }
     int pm = atomic_load(&cfg_scale_pm);
@@ -755,8 +702,7 @@ static void reconfigure(unsigned window_fbo, int nw, int nh) {
     g.hud_eff = hud_effective(nw, nh);
     g.fx = (float)sw / (float)nw;
     g.fy = (float)sh / (float)nh;
-    if (!g.hud_eff && g.ui.fbo)
-        target_free(&g.ui);
+    if (!g.hud_eff && g.ui.fbo) target_free(&g.ui);
     int want_fx = atomic_load(&cfg_fx) && g.fx_supported;
     int kind = want_fx ? TARGET_DEPTH_TEX : TARGET_DEPTH_RB;
     if (g.scene.w != sw || g.scene.h != sh || g.scene.kind != kind) {
@@ -780,20 +726,13 @@ static void reconfigure(unsigned window_fbo, int nw, int nh) {
         int aw = sw / 2 < 1 ? 1 : sw / 2, ah = sh / 2 < 1 ? 1 : sh / 2;
         int bw = sw / 4 < 1 ? 1 : sw / 4, bh = sh / 4 < 1 ? 1 : sh / 4;
         int ok = 1;
-        if (g.fx_out.w != sw || g.fx_out.h != sh)
-            ok = ok && target_resize(&g.fx_out, sw, sh, TARGET_COLOR);
-        if (g.fx_raw.w != sw || g.fx_raw.h != sh)
-            ok = ok && target_resize(&g.fx_raw, sw, sh, TARGET_COLOR);
-        if (g.ao_a.w != aw || g.ao_a.h != ah)
-            ok = ok && target_resize(&g.ao_a, aw, ah, TARGET_COLOR);
-        if (g.ao_b.w != aw || g.ao_b.h != ah)
-            ok = ok && target_resize(&g.ao_b, aw, ah, TARGET_COLOR);
-        if (g.bright.w != bw || g.bright.h != bh)
-            ok = ok && target_resize(&g.bright, bw, bh, TARGET_COLOR);
-        if (g.bloom_a.w != bw || g.bloom_a.h != bh)
-            ok = ok && target_resize(&g.bloom_a, bw, bh, TARGET_COLOR);
-        if (g.bloom_b.w != bw || g.bloom_b.h != bh)
-            ok = ok && target_resize(&g.bloom_b, bw, bh, TARGET_COLOR);
+        if (g.fx_out.w != sw || g.fx_out.h != sh) ok = ok && target_resize(&g.fx_out, sw, sh, TARGET_COLOR);
+        if (g.fx_raw.w != sw || g.fx_raw.h != sh) ok = ok && target_resize(&g.fx_raw, sw, sh, TARGET_COLOR);
+        if (g.ao_a.w != aw || g.ao_a.h != ah) ok = ok && target_resize(&g.ao_a, aw, ah, TARGET_COLOR);
+        if (g.ao_b.w != aw || g.ao_b.h != ah) ok = ok && target_resize(&g.ao_b, aw, ah, TARGET_COLOR);
+        if (g.bright.w != bw || g.bright.h != bh) ok = ok && target_resize(&g.bright, bw, bh, TARGET_COLOR);
+        if (g.bloom_a.w != bw || g.bloom_a.h != bh) ok = ok && target_resize(&g.bloom_a, bw, bh, TARGET_COLOR);
+        if (g.bloom_b.w != bw || g.bloom_b.h != bh) ok = ok && target_resize(&g.bloom_b, bw, bh, TARGET_COLOR);
         if (!ok) {
             fx_unsupported("an effect target is not complete");
             want_fx = 0;
@@ -852,12 +791,9 @@ static void save_state(saved_t *s) {
     glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &s->eq_a);
     glGetBooleanv(GL_COLOR_WRITEMASK, s->cmask);
     glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &s->max_attribs);
-    if (s->max_attribs > MAX_ATTRIBS)
-        s->max_attribs = MAX_ATTRIBS;
-    if (s->max_attribs < 0)
-        s->max_attribs = 0;
-    for (int i = 0; i < s->max_attribs; i++)
-        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &s->attrib_on[i]);
+    if (s->max_attribs > MAX_ATTRIBS) s->max_attribs = MAX_ATTRIBS;
+    if (s->max_attribs < 0) s->max_attribs = 0;
+    for (int i = 0; i < s->max_attribs; i++) glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &s->attrib_on[i]);
     glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &s->a0_size);
     glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &s->a0_type);
     glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &s->a0_norm);
@@ -978,14 +914,10 @@ static void fx_free_targets(void) {
 }
 
 static void fx_free_programs(void) {
-    if (g.prog_ao)
-        glDeleteProgram(g.prog_ao);
-    if (g.prog_blur)
-        glDeleteProgram(g.prog_blur);
-    if (g.prog_bright)
-        glDeleteProgram(g.prog_bright);
-    if (g.prog_final)
-        glDeleteProgram(g.prog_final);
+    if (g.prog_ao) glDeleteProgram(g.prog_ao);
+    if (g.prog_blur) glDeleteProgram(g.prog_blur);
+    if (g.prog_bright) glDeleteProgram(g.prog_bright);
+    if (g.prog_final) glDeleteProgram(g.prog_final);
     g.prog_ao = g.prog_blur = g.prog_bright = g.prog_final = 0;
     g.fx_built = 0;
 }
@@ -1069,8 +1001,7 @@ static void fx_blur(const target_t *from, const target_t *to, GLuint depth, floa
 
 // Returns the texture to present: the graded result, or the scene itself when nothing ran.
 static GLuint run_fx(void) {
-    if (!g.fx_active || !g.scene.dtex || !g.fx_out.fbo)
-        return g.scene.tex;
+    if (!g.fx_active || !g.scene.dtex || !g.fx_out.fbo) return g.scene.tex;
     if (!g.have_frustum) {
         fx_note_no_frustum();
         return g.scene.tex;
@@ -1125,8 +1056,7 @@ static GLuint run_fx(void) {
 
 static void fx_note_no_frustum(void) {
     static int noted;
-    if (noted)
-        return;
+    if (noted) return;
     noted = 1;
     SKLOG("shader effects on, but the world's projection has not been seen (%d depth-tested draws so far): idle",
           g.world_draws);
@@ -1137,8 +1067,7 @@ static void fx_note_no_frustum(void) {
 static int fx_idle_frames;
 static void fx_note_idle(void) {
     static int noted;
-    if (noted || ++fx_idle_frames < 180)
-        return;
+    if (noted || ++fx_idle_frames < 180) return;
     noted = 1;
     SKLOG("shader effects on, but no HUD start was found in %d frames (last frame: %d depth-tested draws): idle",
           fx_idle_frames, g.world_draws);
@@ -1180,8 +1109,7 @@ static void fx_in_scene(void) {
 
 int skgfx_present(unsigned window_fbo, int nw, int nh) {
     atomic_fetch_add(&frame_count, 1);
-    if (!g.ready || !g.engaged || nw <= 0 || nh <= 0)
-        return 0;
+    if (!g.ready || !g.engaged || nw <= 0 || nh <= 0) return 0;
     saved_t s;
     memset(&s, 0, sizeof s);
     struct timespec t0;
@@ -1241,8 +1169,7 @@ int skgfx_present(unsigned window_fbo, int nw, int nh) {
 }
 
 void skgfx_after_swap(unsigned window_fbo, int nw, int nh) {
-    if (!g.ready)
-        return;
+    if (!g.ready) return;
     int was_ui = g.ui_active;
     g.fx_done = 0;
     int was_engaged = g.engaged, was_hud = g.hud_eff;
@@ -1256,10 +1183,8 @@ void skgfx_after_swap(unsigned window_fbo, int nw, int nh) {
         // Anything else on this thread may have rebound a framebuffer since (SKapsule-iOS rebuilds the window's
         // renderbuffers between frames), so say where the game draws, every frame.
         g.set_main_fb(g.scene.fbo);
-        if (was_ui)
-            g.glBlendFunc(g.bblend_s, g.bblend_d);
-        if (was_ui || !was_engaged || was_hud != g.hud_eff || was_fx != g.fx || was_fy != g.fy)
-            apply_scene_state();
+        if (was_ui) g.glBlendFunc(g.bblend_s, g.bblend_d);
+        if (was_ui || !was_engaged || was_hud != g.hud_eff || was_fx != g.fx || was_fy != g.fy) apply_scene_state();
     } else {
         g.ui_active = 0;
     }
@@ -1275,10 +1200,8 @@ static void *gl4es_sym(void *h, const char *name) {
 }
 
 int skgfx_init(void *h) {
-    if (g.ready)
-        return 1;
-    if (atomic_load(&cfg_failed) || !h)
-        return 0;
+    if (g.ready) return 1;
+    if (atomic_load(&cfg_failed) || !h) return 0;
     g.hooks = dlsym(h, "gl4es_skgfx_hooks");
     g.set_main_fb = (void (*)(GLuint))dlsym(h, "gl4es_skgfx_set_main_framebuffer");
     g.glViewport = (void (*)(GLint, GLint, GLsizei, GLsizei))gl4es_sym(h, "glViewport");
@@ -1331,12 +1254,9 @@ int skgfx_init(void *h) {
     glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prev_buf);
     glUseProgram((GLuint)prev_prog);
     if (!ok || drain_errors("init")) {
-        if (g.prog_cas)
-            glDeleteProgram(g.prog_cas);
-        if (g.prog_copy)
-            glDeleteProgram(g.prog_copy);
-        if (g.vbo)
-            glDeleteBuffers(1, &g.vbo);
+        if (g.prog_cas) glDeleteProgram(g.prog_cas);
+        if (g.prog_copy) glDeleteProgram(g.prog_copy);
+        if (g.vbo) glDeleteBuffers(1, &g.vbo);
         g.prog_cas = g.prog_copy = g.vbo = 0;
         atomic_store(&cfg_failed, 1);
         return 0;

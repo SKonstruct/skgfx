@@ -73,7 +73,9 @@
             <includes>
               <include>src/**/*.java</include>
             </includes>
-            <googleJavaFormat/>
+            <palantirJavaFormat>
+              <version>2.103.0</version>
+            </palantirJavaFormat>
           </java>
         </configuration>
       </plugin>

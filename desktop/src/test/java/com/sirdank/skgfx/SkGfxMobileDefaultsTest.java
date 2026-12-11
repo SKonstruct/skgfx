@@ -20,41 +20,36 @@ import org.junit.jupiter.api.Test;
  * source fails the build.
  */
 class SkGfxMobileDefaultsTest {
-  private static final Map<String, String> CONSTANTS =
-      Map.of(
-          "FX_AO",
-          "ao",
-          "FX_AO_RADIUS",
-          "aoRadius",
-          "FX_BLOOM",
-          "bloom",
-          "FX_BLOOM_THRESHOLD",
-          "bloomThreshold",
-          "FX_SATURATION",
-          "saturation",
-          "FX_CONTRAST",
-          "contrast",
-          "FX_VIGNETTE",
-          "vignette");
+    private static final Map<String, String> CONSTANTS = Map.of(
+            "FX_AO",
+            "ao",
+            "FX_AO_RADIUS",
+            "aoRadius",
+            "FX_BLOOM",
+            "bloom",
+            "FX_BLOOM_THRESHOLD",
+            "bloomThreshold",
+            "FX_SATURATION",
+            "saturation",
+            "FX_CONTRAST",
+            "contrast",
+            "FX_VIGNETTE",
+            "vignette");
 
-  @Test
-  void theMobileConstantsAreTheSchemasDefaults() throws IOException {
-    Path source = Path.of("..", "mobile", "skgfx.c");
-    assumeTrue(Files.isRegularFile(source), "the mobile source is not next to the desktop project");
-    String c = Files.readString(source);
-    SkGfxFxSettings settings;
-    try (InputStream in = SkGfxFxSettings.class.getResourceAsStream(SkGfxFxSettings.RESOURCE)) {
-      settings =
-          SkGfxFxSettings.load(new String(in.readAllBytes(), StandardCharsets.UTF_8), id -> null);
+    @Test
+    void theMobileConstantsAreTheSchemasDefaults() throws IOException {
+        Path source = Path.of("..", "mobile", "skgfx.c");
+        assumeTrue(Files.isRegularFile(source), "the mobile source is not next to the desktop project");
+        String c = Files.readString(source);
+        SkGfxFxSettings settings;
+        try (InputStream in = SkGfxFxSettings.class.getResourceAsStream(SkGfxFxSettings.RESOURCE)) {
+            settings = SkGfxFxSettings.load(new String(in.readAllBytes(), StandardCharsets.UTF_8), id -> null);
+        }
+        for (Map.Entry<String, String> e : CONSTANTS.entrySet()) {
+            Matcher m = Pattern.compile("#define " + e.getKey() + " ([0-9.]+)f").matcher(c);
+            assertTrue(m.find(), e.getKey() + " is defined in skgfx.c");
+            assertEquals(
+                    settings.get(e.getValue()), Float.parseFloat(m.group(1)), 1e-6, e.getKey() + " vs " + e.getValue());
+        }
     }
-    for (Map.Entry<String, String> e : CONSTANTS.entrySet()) {
-      Matcher m = Pattern.compile("#define " + e.getKey() + " ([0-9.]+)f").matcher(c);
-      assertTrue(m.find(), e.getKey() + " is defined in skgfx.c");
-      assertEquals(
-          settings.get(e.getValue()),
-          Float.parseFloat(m.group(1)),
-          1e-6,
-          e.getKey() + " vs " + e.getValue());
-    }
-  }
 }
