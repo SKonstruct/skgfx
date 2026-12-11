@@ -6,11 +6,11 @@ import static org.lwjgl.opengl.GL13.glActiveTexture;
 import static org.lwjgl.opengl.GL20.glUseProgram;
 
 /**
- * The frame-rate counter ("FPS 55/110": game fps, then shown fps with frame generation). Immediate-mode quads from a
- * 5x7 font over whatever framebuffer is bound: no textures, shaders or fonts, so it works with or without the pipeline.
+ * The frame-rate counter ("FPS 55/110": game fps, then shown fps with frame generation).
+ * Immediate-mode quads from a 5x7 font over whatever framebuffer is bound: no textures, shaders or
+ * fonts, so it works with or without the pipeline.
  */
-final class SkGfxOverlay
-{
+final class SkGfxOverlay {
   private static final int GLYPH_WIDTH = 5, GLYPH_HEIGHT = 7;
 
   /** One string of seven 5-bit rows per character; only what the counter prints. */
@@ -34,37 +34,36 @@ final class SkGfxOverlay
 
   /** Built once: the counter draws on every present. */
   private static final java.util.Map<Character, String[]> GLYPHS = new java.util.HashMap<>();
+
   private static final String[] BLANK;
 
   static {
-    for (String[] entry : FONT) GLYPHS.put(entry[0].charAt(0), java.util.Arrays.copyOfRange(entry, 1, 1 + GLYPH_HEIGHT));
+    for (String[] entry : FONT)
+      GLYPHS.put(entry[0].charAt(0), java.util.Arrays.copyOfRange(entry, 1, 1 + GLYPH_HEIGHT));
     BLANK = GLYPHS.get(' ');
   }
 
-  private SkGfxOverlay () { }
+  private SkGfxOverlay() {}
 
   /** Shared: do not modify. Blanks for a character the font lacks. */
-  static String[] glyph (char c)
-  {
+  static String[] glyph(char c) {
     return GLYPHS.getOrDefault(c, BLANK);
   }
 
-  static int textWidth (String text)
-  {
+  static int textWidth(String text) {
     return text.isEmpty() ? 0 : text.length() * (GLYPH_WIDTH + 1) - 1;
   }
 
   /** Bigger windows get a bigger counter. */
-  static int cellSize (int windowHeight)
-  {
+  static int cellSize(int windowHeight) {
     return Math.max(2, Math.round(windowHeight / 540f));
   }
 
   /**
-   * Leaves the game's GL state as it was (attributes, matrices, matrix mode and program are saved and restored).
+   * Leaves the game's GL state as it was (attributes, matrices, matrix mode and program are saved
+   * and restored).
    */
-  static void draw (String text, int width, int height, boolean generating)
-  {
+  static void draw(String text, int width, int height, boolean generating) {
     if (text == null || text.isEmpty()) return;
     int cell = cellSize(height);
     int margin = cell * 2;
@@ -76,8 +75,16 @@ final class SkGfxOverlay
 
     int savedProgram = glGetInteger(org.lwjgl.opengl.GL20.GL_CURRENT_PROGRAM);
     int savedMatrixMode = glGetInteger(GL_MATRIX_MODE);
-    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT | GL_VIEWPORT_BIT | GL_TRANSFORM_BIT
-      | GL_TEXTURE_BIT | GL_SCISSOR_BIT | GL_LIGHTING_BIT | GL_DEPTH_BUFFER_BIT);
+    glPushAttrib(
+        GL_ENABLE_BIT
+            | GL_COLOR_BUFFER_BIT
+            | GL_CURRENT_BIT
+            | GL_VIEWPORT_BIT
+            | GL_TRANSFORM_BIT
+            | GL_TEXTURE_BIT
+            | GL_SCISSOR_BIT
+            | GL_LIGHTING_BIT
+            | GL_DEPTH_BUFFER_BIT);
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
     glLoadIdentity();
@@ -111,7 +118,8 @@ final class SkGfxOverlay
       glBegin(GL_QUADS);
       glColor4f(0f, 0f, 0f, 0.55f);
       quad(left, top - boxHeight, boxWidth, boxHeight);
-      // Dark shadow keeps the glyphs crisp over any picture; green while frames are generated, else white.
+      // Dark shadow keeps the glyphs crisp over any picture; green while frames are generated, else
+      // white.
       for (int pass = 0; pass < 2; pass++) {
         int shift = pass == 0 ? 1 : 0;
         if (pass == 0) glColor4f(0f, 0f, 0f, 0.8f);
@@ -122,7 +130,8 @@ final class SkGfxOverlay
           int x = left + pad + i * (GLYPH_WIDTH + 1) * cell + shift;
           for (int row = 0; row < GLYPH_HEIGHT; row++) {
             for (int col = 0; col < GLYPH_WIDTH; col++) {
-              if (rows[row].charAt(col) == '1') quad(x + col * cell, top - pad - (row + 1) * cell - shift, cell, cell);
+              if (rows[row].charAt(col) == '1')
+                quad(x + col * cell, top - pad - (row + 1) * cell - shift, cell, cell);
             }
           }
         }
@@ -139,8 +148,7 @@ final class SkGfxOverlay
     }
   }
 
-  private static void quad (int x, int y, int w, int h)
-  {
+  private static void quad(int x, int y, int w, int h) {
     glVertex2f(x, y);
     glVertex2f(x + w, y);
     glVertex2f(x + w, y + h);

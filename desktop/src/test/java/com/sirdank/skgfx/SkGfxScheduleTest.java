@@ -1,28 +1,26 @@
 package com.sirdank.skgfx;
 
-import org.junit.jupiter.api.Test;
-
 import static org.junit.jupiter.api.Assertions.*;
 
-public class SkGfxScheduleTest
-{
+import org.junit.jupiter.api.Test;
+
+public class SkGfxScheduleTest {
   @Test
-  public void twoTimesIsOneGeneratedFramePlusTheRealOne ()
-  {
+  public void twoTimesIsOneGeneratedFramePlusTheRealOne() {
     SkGfxSchedule schedule = new SkGfxSchedule();
-    for (int i = 0; i < 5; i++) assertArrayEquals(new double[] {0.5, 1.0}, schedule.outputs(2.0), 1e-9);
+    for (int i = 0; i < 5; i++)
+      assertArrayEquals(new double[] {0.5, 1.0}, schedule.outputs(2.0), 1e-9);
   }
 
   @Test
-  public void threeTimesIsTwoGeneratedFrames ()
-  {
+  public void threeTimesIsTwoGeneratedFrames() {
     SkGfxSchedule schedule = new SkGfxSchedule();
-    for (int i = 0; i < 5; i++) assertArrayEquals(new double[] {1.0 / 3, 2.0 / 3, 1.0}, schedule.outputs(3.0), 1e-9);
+    for (int i = 0; i < 5; i++)
+      assertArrayEquals(new double[] {1.0 / 3, 2.0 / 3, 1.0}, schedule.outputs(3.0), 1e-9);
   }
 
   @Test
-  public void fractionalMultipliersAverageOut ()
-  {
+  public void fractionalMultipliersAverageOut() {
     for (double m : new double[] {1.1, 1.25, 1.5, 2.5, 2.9, 4.7}) {
       SkGfxSchedule schedule = new SkGfxSchedule();
       int outputs = 0;
@@ -43,8 +41,7 @@ public class SkGfxScheduleTest
   }
 
   @Test
-  public void oneAndAHalfAlternates ()
-  {
+  public void oneAndAHalfAlternates() {
     SkGfxSchedule schedule = new SkGfxSchedule();
     assertEquals(1, schedule.outputs(1.5).length);
     assertEquals(2, schedule.outputs(1.5).length);
@@ -52,8 +49,7 @@ public class SkGfxScheduleTest
   }
 
   @Test
-  public void aSpacingThatDropsTakesEffectAtOnce ()
-  {
+  public void aSpacingThatDropsTakesEffectAtOnce() {
     SkGfxSchedule schedule = new SkGfxSchedule();
     schedule.outputs(1.1);
     double[] after = schedule.outputs(3.0);
@@ -62,10 +58,10 @@ public class SkGfxScheduleTest
   }
 
   @Test
-  public void somethingThatIsNotAMultiplierGivesNoFramesInsteadOfLoopingForever ()
-  {
+  public void somethingThatIsNotAMultiplierGivesNoFramesInsteadOfLoopingForever() {
     SkGfxSchedule schedule = new SkGfxSchedule();
-    for (double m : new double[] {Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, 0, -2, 0.5}) {
+    for (double m :
+        new double[] {Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, 0, -2, 0.5}) {
       assertEquals(0, schedule.outputs(m).length, "m=" + m);
     }
     assertArrayEquals(new double[] {0.5, 1.0}, schedule.outputs(2.0), 1e-9);

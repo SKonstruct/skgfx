@@ -1,37 +1,37 @@
 package com.sirdank.skgfx;
 
-import org.lwjgl.BufferUtils;
-import org.lwjgl.glfw.GLFW;
-import org.lwjgl.opengl.GL;
+import static org.lwjgl.opengl.GL11.*;
+import static org.lwjgl.opengl.GL30.*;
 
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.util.Arrays;
-
-import static org.lwjgl.opengl.GL11.*;
-import static org.lwjgl.opengl.GL30.*;
+import org.lwjgl.BufferUtils;
+import org.lwjgl.glfw.GLFW;
+import org.lwjgl.opengl.GL;
 
 /**
- * Manual check of the optical-flow shaders on a real GL 2.1 context (not a unit test: needs a display, and on macOS
- * {@code -XstartOnFirstThread}). A synthetic scene is shifted by a known amount between two "frames"; the flow the shaders
- * find, the in-between frame they warp and their cost are printed. Run it after changing SkGfxFlow:
- * {@code java [-XstartOnFirstThread] -cp target/classes:target/test-classes:<lwjgl jars and natives> com.sirdank.skgfx.SkGfxFlowHarness [width height]}
+ * Manual check of the optical-flow shaders on a real GL 2.1 context (not a unit test: needs a
+ * display, and on macOS {@code -XstartOnFirstThread}). A synthetic scene is shifted by a known
+ * amount between two "frames"; the flow the shaders find, the in-between frame they warp and their
+ * cost are printed. Run it after changing SkGfxFlow: {@code java [-XstartOnFirstThread] -cp
+ * target/classes:target/test-classes:<lwjgl jars and natives> com.sirdank.skgfx.SkGfxFlowHarness
+ * [width height]}
  */
-public final class SkGfxFlowHarness
-{
-  private static double scene (double x, double y, int channel)
-  {
+public final class SkGfxFlowHarness {
+  private static double scene(double x, double y, int channel) {
     double c = channel * 1.7;
-    double v = 0.5 + 0.12 * Math.sin(x * 0.011 + c + 0.8 * Math.sin(y * 0.014))
-      + 0.10 * Math.sin(y * 0.017 + 0.7 * Math.sin(x * 0.013 + c))
-      + 0.14 * Math.sin(x * 0.07 + c + 1.3 * Math.sin(y * 0.05))
-      + 0.09 * Math.sin(y * 0.11 + 0.9 * Math.sin(x * 0.09 + c))
-      + 0.06 * Math.sin((x + y) * 0.19 + c);
+    double v =
+        0.5
+            + 0.12 * Math.sin(x * 0.011 + c + 0.8 * Math.sin(y * 0.014))
+            + 0.10 * Math.sin(y * 0.017 + 0.7 * Math.sin(x * 0.013 + c))
+            + 0.14 * Math.sin(x * 0.07 + c + 1.3 * Math.sin(y * 0.05))
+            + 0.09 * Math.sin(y * 0.11 + 0.9 * Math.sin(x * 0.09 + c))
+            + 0.06 * Math.sin((x + y) * 0.19 + c);
     return Math.max(0, Math.min(1, v));
   }
 
-  private static int upload (int w, int h, double dx, double dy)
-  {
+  private static int upload(int w, int h, double dx, double dy) {
     ByteBuffer data = BufferUtils.createByteBuffer(w * h * 4);
     for (int y = 0; y < h; y++) {
       for (int x = 0; x < w; x++) {
@@ -52,16 +52,16 @@ public final class SkGfxFlowHarness
     return texture;
   }
 
-  private static void check (String stage)
-  {
+  private static void check(String stage) {
     int error = glGetError();
-    if (error != GL_NO_ERROR) System.out.println("  GL error 0x" + Integer.toHexString(error) + " at " + stage);
+    if (error != GL_NO_ERROR)
+      System.out.println("  GL error 0x" + Integer.toHexString(error) + " at " + stage);
   }
 
-  private static void run (int w, int h, double dx, double dy)
-  {
+  private static void run(int w, int h, double dx, double dy) {
     check("start");
-    int previous = upload(w, h, dx, dy); // prev(x) = scene(x + d), cur(x) = scene(x): content moved by -d
+    int previous =
+        upload(w, h, dx, dy); // prev(x) = scene(x + d), cur(x) = scene(x): content moved by -d
     int current = upload(w, h, 0, 0);
     check("upload");
     SkGfxFlow flow = new SkGfxFlow();
@@ -92,10 +92,12 @@ public final class SkGfxFlowHarness
     }
     Arrays.sort(errors, 0, n);
     long good = Arrays.stream(errors, 0, n).filter(e -> e < 0.3).count();
-    System.out.printf("shift (%.1f, %.1f) px: expected flow (%.2f, %.2f), mean (%.2f, %.2f), median error %.3f, within 0.3 px: %.1f%%%n",
-      dx, dy, ex, ey, sx / n, sy / n, errors[n / 2], 100.0 * good / n);
+    System.out.printf(
+        "shift (%.1f, %.1f) px: expected flow (%.2f, %.2f), mean (%.2f, %.2f), median error %.3f, within 0.3 px: %.1f%%%n",
+        dx, dy, ex, ey, sx / n, sy / n, errors[n / 2], 100.0 * good / n);
 
-    // The in-between frame at phase 0.5 against the truth, and against a plain blend of the two real frames.
+    // The in-between frame at phase 0.5 against the truth, and against a plain blend of the two
+    // real frames.
     int target = glGenTextures();
     glBindTexture(GL_TEXTURE_2D, target);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -122,23 +124,35 @@ public final class SkGfxFlowHarness
         count++;
       }
     }
-    System.out.printf("  in-between frame: mean abs error %.4f warped vs %.4f plain blend%n", warpedError / count, blendError / count);
+    System.out.printf(
+        "  in-between frame: mean abs error %.4f warped vs %.4f plain blend%n",
+        warpedError / count, blendError / count);
 
     // Cost of analyse + solve.
-    for (int i = 0; i < 10; i++) { flow.analyze(current, w, h); flow.solve(); }
+    for (int i = 0; i < 10; i++) {
+      flow.analyze(current, w, h);
+      flow.solve();
+    }
     glFinish();
     long start = System.nanoTime();
     int runs = 50;
-    for (int i = 0; i < runs; i++) { flow.analyze(current, w, h); flow.solve(); }
+    for (int i = 0; i < runs; i++) {
+      flow.analyze(current, w, h);
+      flow.solve();
+    }
     glFinish();
-    System.out.printf("  analyse + solve at %dx%d: %.2f ms per frame (%s)%n", w, h, (System.nanoTime() - start) / 1e6 / runs, glGetString(GL_RENDERER));
+    System.out.printf(
+        "  analyse + solve at %dx%d: %.2f ms per frame (%s)%n",
+        w, h, (System.nanoTime() - start) / 1e6 / runs, glGetString(GL_RENDERER));
     int error = glGetError();
     if (error != GL_NO_ERROR) System.out.println("  GL error 0x" + Integer.toHexString(error));
 
     glUseProgram(0); // the warp pass left its program current, and release() deletes it
     flow.release();
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    for (int unit = 2; unit >= 0; unit--) { // the warp pass left textures bound on all three; they are about to be deleted
+    for (int unit = 2;
+        unit >= 0;
+        unit--) { // the warp pass left textures bound on all three; they are about to be deleted
       glActiveTexture(GL_TEXTURE0 + unit);
       glBindTexture(GL_TEXTURE_2D, 0);
     }
@@ -147,12 +161,15 @@ public final class SkGfxFlowHarness
     glDeleteTextures(new int[] {target, previous, current});
     int afterDelete = glGetError();
     if (afterRelease != GL_NO_ERROR || afterDelete != GL_NO_ERROR) {
-      System.out.println("  GL error after release 0x" + Integer.toHexString(afterRelease) + ", after delete 0x" + Integer.toHexString(afterDelete));
+      System.out.println(
+          "  GL error after release 0x"
+              + Integer.toHexString(afterRelease)
+              + ", after delete 0x"
+              + Integer.toHexString(afterDelete));
     }
   }
 
-  public static void main (String[] args)
-  {
+  public static void main(String[] args) {
     int w = args.length > 1 ? Integer.parseInt(args[0]) : 960;
     int h = args.length > 1 ? Integer.parseInt(args[1]) : 540;
     if (!GLFW.glfwInit()) throw new IllegalStateException("no GLFW");
@@ -162,8 +179,10 @@ public final class SkGfxFlowHarness
     GLFW.glfwMakeContextCurrent(window);
     GL.createCapabilities();
     System.out.println("GL " + glGetString(GL_VERSION) + " / " + glGetString(GL_RENDERER));
-    double[][] shifts = {{0, 0}, {4, 0}, {12, 7}, {-24, 14}, {3.5, -2.25}, {48, -30},
-      {1000, 700}}; // unrelated frames: nothing matches, so no pixel can skip its search (the worst case for timing)
+    double[][] shifts = {
+      {0, 0}, {4, 0}, {12, 7}, {-24, 14}, {3.5, -2.25}, {48, -30}, {1000, 700}
+    }; // unrelated frames: nothing matches, so no pixel can skip its search (the worst case for
+    // timing)
     for (double[] s : shifts) run(w, h, s[0], s[1]);
     GLFW.glfwDestroyWindow(window);
     GLFW.glfwTerminate();

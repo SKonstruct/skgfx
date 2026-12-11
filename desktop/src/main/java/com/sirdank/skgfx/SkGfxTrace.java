@@ -10,14 +10,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Developer tool (-Dskgfx.trace=true): records every GL/GLFW call over one or two frames so the render pipeline's real
- * structure (draw order, matrix and depth state, framebuffers, where the HUD starts) can be read off, on any game
- * version. A capture starts when {@code skgfx-trace.trigger} appears in the working directory (checked every 30 frames,
- * deleted when picked up) or at {@code -Dskgfx.trace.frame=N}, and covers {@code -Dskgfx.trace.frames} frames (default 2).
- * Output goes to {@code skgfx-trace-<n>.txt}; consecutive identical calls are collapsed.
+ * Developer tool (-Dskgfx.trace=true): records every GL/GLFW call over one or two frames so the
+ * render pipeline's real structure (draw order, matrix and depth state, framebuffers, where the HUD
+ * starts) can be read off, on any game version. A capture starts when {@code skgfx-trace.trigger}
+ * appears in the working directory (checked every 30 frames, deleted when picked up) or at {@code
+ * -Dskgfx.trace.frame=N}, and covers {@code -Dskgfx.trace.frames} frames (default 2). Output goes
+ * to {@code skgfx-trace-<n>.txt}; consecutive identical calls are collapsed.
  */
-public final class SkGfxTrace
-{
+public final class SkGfxTrace {
   static final boolean ENABLED = Boolean.getBoolean("skgfx.trace");
 
   private static final int AUTO_FRAME = Integer.getInteger("skgfx.trace.frame", -1);
@@ -32,14 +32,12 @@ public final class SkGfxTrace
   private static int remaining;
   private static int fileNumber;
 
-  public static void call (String name, Object[] args)
-  {
+  public static void call(String name, Object[] args) {
     if (!capturing || Thread.currentThread() != renderThread || lines.size() >= MAX_LINES) return;
     lines.add(format(name, args));
   }
 
-  static void onSwap ()
-  {
+  static void onSwap() {
     if (renderThread == null) renderThread = Thread.currentThread();
     if (capturing) {
       lines.add("=== swap (end of frame " + frame + ")");
@@ -62,8 +60,7 @@ public final class SkGfxTrace
   /** Else an undeletable trigger would start a capture every 30 frames, for ever. */
   private static boolean triggerStuck;
 
-  static boolean takeTrigger (File trigger)
-  {
+  static boolean takeTrigger(File trigger) {
     if (triggerStuck || !trigger.exists()) return false;
     if (!trigger.delete()) {
       triggerStuck = true;
@@ -72,13 +69,11 @@ public final class SkGfxTrace
     return true;
   }
 
-  static void resetTriggerForTest ()
-  {
+  static void resetTriggerForTest() {
     triggerStuck = false;
   }
 
-  private static void write ()
-  {
+  private static void write() {
     File out = new File("skgfx-trace-" + (++fileNumber) + ".txt");
     try (PrintWriter w = new PrintWriter(out, StandardCharsets.UTF_8)) {
       String previous = null;
@@ -94,7 +89,8 @@ public final class SkGfxTrace
         previous = line;
       }
       flushRepeat(w, repeat);
-      System.err.println("[skgfx] trace written: " + out.getAbsolutePath() + " (" + lines.size() + " calls)");
+      System.err.println(
+          "[skgfx] trace written: " + out.getAbsolutePath() + " (" + lines.size() + " calls)");
     } catch (IOException e) {
       System.err.println("[skgfx] couldn't write trace: " + e);
     } finally {
@@ -102,13 +98,11 @@ public final class SkGfxTrace
     }
   }
 
-  private static void flushRepeat (PrintWriter w, int repeat)
-  {
+  private static void flushRepeat(PrintWriter w, int repeat) {
     if (repeat > 0) w.println("    x" + (repeat + 1) + " total");
   }
 
-  static String format (String name, Object[] args)
-  {
+  static String format(String name, Object[] args) {
     StringBuilder sb = new StringBuilder(name).append('(');
     for (int i = 0; i < args.length; i++) {
       if (i > 0) sb.append(", ");
@@ -121,10 +115,16 @@ public final class SkGfxTrace
           sb.append(String.format("%.4g", fb.get(fb.position() + j)));
         }
         sb.append(']');
-      } else if (a != null && a.getClass().isArray() && a.getClass().getComponentType().isPrimitive()) {
+      } else if (a != null
+          && a.getClass().isArray()
+          && a.getClass().getComponentType().isPrimitive()) {
         int length = java.lang.reflect.Array.getLength(a);
-        sb.append(a.getClass().getComponentType().getSimpleName()).append("[").append(length).append("]{");
-        for (int j = 0; j < Math.min(16, length); j++) sb.append(j > 0 ? " " : "").append(java.lang.reflect.Array.get(a, j));
+        sb.append(a.getClass().getComponentType().getSimpleName())
+            .append("[")
+            .append(length)
+            .append("]{");
+        for (int j = 0; j < Math.min(16, length); j++)
+          sb.append(j > 0 ? " " : "").append(java.lang.reflect.Array.get(a, j));
         sb.append(length > 16 ? " ...}" : "}");
       } else if (a instanceof Buffer b) {
         sb.append(b.getClass().getSimpleName()).append('#').append(b.remaining());
@@ -137,5 +137,5 @@ public final class SkGfxTrace
     return sb.append(')').toString();
   }
 
-  private SkGfxTrace () { }
+  private SkGfxTrace() {}
 }

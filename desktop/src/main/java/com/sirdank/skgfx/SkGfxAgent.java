@@ -16,20 +16,22 @@ import java.security.ProtectionDomain;
 import java.util.jar.JarFile;
 
 /**
- * Graphics agent ({@code -javaagent:...skgfx-agent.jar}). It never names the game's own classes: it rewrites call sites
- * of a few stable LWJGL methods, so it survives game updates. All on the render thread:
+ * Graphics agent ({@code -javaagent:...skgfx-agent.jar}). It never names the game's own classes: it
+ * rewrites call sites of a few stable LWJGL methods, so it survives game updates. All on the render
+ * thread:
+ *
  * <ul>
- *   <li>{@code GLFW.glfwSwapBuffers}: the per-frame hook where the scaled frame is presented.</li>
- *   <li>{@code GL30.glBindFramebuffer}: a bind of framebuffer 0 lands on the offscreen framebuffer.</li>
- *   <li>{@code GL11.glViewport/glScissor}: scaled while the game believes it draws to framebuffer 0. Its believed
- *       sizes never change, so projection, UI layout and mouse picking stay exact.</li>
- *   <li>{@code glReadPixels}, the glCopyTex* calls and {@code glCopyPixels}: not replaced, but preceded by
- *       {@code SkGfxHook.beforeRead()} so a multisampled target is resolved first.</li>
+ *   <li>{@code GLFW.glfwSwapBuffers}: the per-frame hook where the scaled frame is presented.
+ *   <li>{@code GL30.glBindFramebuffer}: a bind of framebuffer 0 lands on the offscreen framebuffer.
+ *   <li>{@code GL11.glViewport/glScissor}: scaled while the game believes it draws to framebuffer
+ *       0. Its believed sizes never change, so projection, UI layout and mouse picking stay exact.
+ *   <li>{@code glReadPixels}, the glCopyTex* calls and {@code glCopyPixels}: not replaced, but
+ *       preceded by {@code SkGfxHook.beforeRead()} so a multisampled target is resolved first.
  * </ul>
+ *
  * Configured by system properties next to the -javaagent line; the README has the table.
  */
-public final class SkGfxAgent
-{
+public final class SkGfxAgent {
   private static final String GLFW = "org/lwjgl/glfw/GLFW";
   private static final String GL11 = "org/lwjgl/opengl/GL11";
   private static final String GL12 = "org/lwjgl/opengl/GL12";
@@ -40,34 +42,46 @@ public final class SkGfxAgent
   private static final ClassDesc TRACE = ClassDesc.of("com.sirdank.skgfx.SkGfxTrace");
   private static final ClassDesc OBJECT = ClassDesc.of("java.lang.Object");
 
-  public static void premain (String args, Instrumentation inst)
-  {
+  public static void premain(String args, Instrumentation inst) {
     // Fail open: whatever goes wrong here, the game still starts, just without the enhancements.
     try {
       // The hook classes must be visible to the game's classes, wherever they were loaded from.
-      java.io.File self = java.nio.file.Path.of(SkGfxAgent.class.getProtectionDomain().getCodeSource().getLocation().toURI())
-        .toFile();
+      java.io.File self =
+          java.nio.file.Path.of(
+                  SkGfxAgent.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+              .toFile();
       inst.appendToSystemClassLoaderSearch(new JarFile(self));
       inst.addTransformer(new Transformer());
-      System.err.println("[skgfx] agent active: scale=" + SkGfxHook.SCALE + " sharpen=" + SkGfxHook.SHARPEN
-        + (SkGfxTrace.ENABLED ? " TRACE (touch skgfx-trace.trigger in the game folder to capture)" : ""));
+      System.err.println(
+          "[skgfx] agent active: scale="
+              + SkGfxHook.SCALE
+              + " sharpen="
+              + SkGfxHook.SHARPEN
+              + (SkGfxTrace.ENABLED
+                  ? " TRACE (touch skgfx-trace.trigger in the game folder to capture)"
+                  : ""));
     } catch (Throwable t) {
       System.err.println("[skgfx] agent not started, the game runs without it: " + t);
     }
   }
 
-  private static final class Transformer implements ClassFileTransformer
-  {
+  private static final class Transformer implements ClassFileTransformer {
     @Override
-    public byte[] transform (ClassLoader loader, String name, Class<?> cls, ProtectionDomain domain, byte[] bytes)
-    {
+    public byte[] transform(
+        ClassLoader loader, String name, Class<?> cls, ProtectionDomain domain, byte[] bytes) {
       // Never touch ourselves, LWJGL itself (the hook calls the real methods) or the JDK.
-      if (name == null || name.startsWith("com/sirdank/skgfx/") || name.startsWith("org/lwjgl/")
-        || name.startsWith("java/") || name.startsWith("jdk/") || name.startsWith("sun/")) {
+      if (name == null
+          || name.startsWith("com/sirdank/skgfx/")
+          || name.startsWith("org/lwjgl/")
+          || name.startsWith("java/")
+          || name.startsWith("jdk/")
+          || name.startsWith("sun/")) {
         return null;
       }
-      // Cheap pre-filter: only classes whose constant pool can name an intercepted owner are worth parsing,
-      // and only a class where a call site was actually replaced is handed back rewritten. Everything else
+      // Cheap pre-filter: only classes whose constant pool can name an intercepted owner are worth
+      // parsing,
+      // and only a class where a call site was actually replaced is handed back rewritten.
+      // Everything else
       // keeps its original bytes, so the agent leaves the rest of the game untouched.
       if (!mentionsInterceptedOwner(bytes)) return null;
       try {
@@ -80,88 +94,88 @@ public final class SkGfxAgent
     }
   }
 
-  static byte[] rewrite (byte[] bytes)
-  {
+  static byte[] rewrite(byte[] bytes) {
     return rewrite(bytes, SkGfxTrace.ENABLED);
   }
 
-  static byte[] rewrite (byte[] bytes, boolean trace)
-  {
+  static byte[] rewrite(byte[] bytes, boolean trace) {
     return rewrite(bytes, trace, SkGfxHook.HUD_SPLIT, SkGfxHook.FRAME_GEN);
   }
 
-  static byte[] rewrite (byte[] bytes, boolean trace, boolean hudSplit)
-  {
+  static byte[] rewrite(byte[] bytes, boolean trace, boolean hudSplit) {
     return rewrite(bytes, trace, hudSplit, false);
   }
 
   /** With {@code trace}, every static GL/GLFW call is also logged before it runs. */
-  static byte[] rewrite (byte[] bytes, boolean trace, boolean hudSplit, boolean camera)
-  {
+  static byte[] rewrite(byte[] bytes, boolean trace, boolean hudSplit, boolean camera) {
     return rewrite(bytes, trace, hudSplit, camera, null);
   }
 
   /**
-   * New stack maps may have to merge two game types, and the class file library finds their parents only through a
-   * loader that can read them: the system loader does not know classes a launcher loaded itself.
+   * New stack maps may have to merge two game types, and the class file library finds their parents
+   * only through a loader that can read them: the system loader does not know classes a launcher
+   * loaded itself.
    */
-  static byte[] rewrite (byte[] bytes, boolean trace, boolean hudSplit, boolean camera, ClassLoader loader)
-  {
+  static byte[] rewrite(
+      byte[] bytes, boolean trace, boolean hudSplit, boolean camera, ClassLoader loader) {
     boolean[] hit = {false};
-    CodeTransform swap = (builder, element) -> {
-      if (!(element instanceof InvokeInstruction call)) {
-        builder.with(element);
-        return;
-      }
-      if (isReadBack(call)) {
-        hit[0] = true;
-        if (trace && traceable(call)) emitTrace(builder, call);
-        builder.invokestatic(HOOK, "beforeRead", MethodTypeDesc.ofDescriptor("()V"));
-        builder.with(element);
-        return;
-      }
-      if (!(camera && cameraHook(call) != null) && hudSplit && isDraw(call)) {
-        hit[0] = true;
-        if (trace && traceable(call)) emitTrace(builder, call);
-        builder.invokestatic(HOOK, "beforeDraw", MethodTypeDesc.ofDescriptor("()V"));
-        builder.with(element);
-        return;
-      }
-      String target = hookMethod(call, hudSplit);
-      if (target == null && camera) target = cameraHook(call);
-      boolean traced = trace && traceable(call);
-      if (target == null && !traced) {
-        builder.with(element);
-        return;
-      }
-      hit[0] = true;
-      if (traced) emitTrace(builder, call);
-      if (target != null) {
-        builder.invokestatic(HOOK, target, MethodTypeDesc.ofDescriptor(call.type().stringValue()));
-      } else {
-        builder.with(element);
-      }
-    };
-    ClassHierarchyResolver resolver = loader == null
-      ? ClassHierarchyResolver.defaultResolver()
-      : ClassHierarchyResolver.ofResourceParsing(loader).orElse(ClassHierarchyResolver.defaultResolver());
+    CodeTransform swap =
+        (builder, element) -> {
+          if (!(element instanceof InvokeInstruction call)) {
+            builder.with(element);
+            return;
+          }
+          if (isReadBack(call)) {
+            hit[0] = true;
+            if (trace && traceable(call)) emitTrace(builder, call);
+            builder.invokestatic(HOOK, "beforeRead", MethodTypeDesc.ofDescriptor("()V"));
+            builder.with(element);
+            return;
+          }
+          if (!(camera && cameraHook(call) != null) && hudSplit && isDraw(call)) {
+            hit[0] = true;
+            if (trace && traceable(call)) emitTrace(builder, call);
+            builder.invokestatic(HOOK, "beforeDraw", MethodTypeDesc.ofDescriptor("()V"));
+            builder.with(element);
+            return;
+          }
+          String target = hookMethod(call, hudSplit);
+          if (target == null && camera) target = cameraHook(call);
+          boolean traced = trace && traceable(call);
+          if (target == null && !traced) {
+            builder.with(element);
+            return;
+          }
+          hit[0] = true;
+          if (traced) emitTrace(builder, call);
+          if (target != null) {
+            builder.invokestatic(
+                HOOK, target, MethodTypeDesc.ofDescriptor(call.type().stringValue()));
+          } else {
+            builder.with(element);
+          }
+        };
+    ClassHierarchyResolver resolver =
+        loader == null
+            ? ClassHierarchyResolver.defaultResolver()
+            : ClassHierarchyResolver.ofResourceParsing(loader)
+                .orElse(ClassHierarchyResolver.defaultResolver());
     ClassFile cf = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(resolver));
     byte[] out = cf.transformClass(cf.parse(bytes), ClassTransform.transformingMethodBodies(swap));
     return hit[0] ? out : null;
   }
 
-  private static boolean traceable (InvokeInstruction call)
-  {
+  private static boolean traceable(InvokeInstruction call) {
     if (call.opcode() != Opcode.INVOKESTATIC) return false;
     String owner = call.owner().asInternalName();
     return owner.equals(GLFW) || owner.startsWith(GL_PREFIX);
   }
 
   /**
-   * Moves the arguments into fresh locals, hands them boxed to {@code SkGfxTrace.call}, and puts them back for the call.
+   * Moves the arguments into fresh locals, hands them boxed to {@code SkGfxTrace.call}, and puts
+   * them back for the call.
    */
-  private static void emitTrace (CodeBuilder b, InvokeInstruction call)
-  {
+  private static void emitTrace(CodeBuilder b, InvokeInstruction call) {
     MethodTypeDesc mt = call.typeSymbol();
     int n = mt.parameterCount();
     TypeKind[] kinds = new TypeKind[n];
@@ -182,24 +196,39 @@ public final class SkGfxAgent
       box(b, kinds[i]);
       b.aastore();
     }
-    b.invokestatic(TRACE, "call", MethodTypeDesc.ofDescriptor("(Ljava/lang/String;[Ljava/lang/Object;)V"));
+    b.invokestatic(
+        TRACE, "call", MethodTypeDesc.ofDescriptor("(Ljava/lang/String;[Ljava/lang/Object;)V"));
     for (int i = 0; i < n; i++) b.loadLocal(kinds[i], slots[i]);
   }
 
-  private static void box (CodeBuilder b, TypeKind kind)
-  {
+  private static void box(CodeBuilder b, TypeKind kind) {
     switch (kind) {
-      case INT -> b.invokestatic(ClassDesc.of("java.lang.Integer"), "valueOf", MethodTypeDesc.ofDescriptor("(I)Ljava/lang/Integer;"));
-      case LONG -> b.invokestatic(ClassDesc.of("java.lang.Long"), "valueOf", MethodTypeDesc.ofDescriptor("(J)Ljava/lang/Long;"));
-      case FLOAT -> b.invokestatic(ClassDesc.of("java.lang.Float"), "valueOf", MethodTypeDesc.ofDescriptor("(F)Ljava/lang/Float;"));
-      case DOUBLE -> b.invokestatic(ClassDesc.of("java.lang.Double"), "valueOf", MethodTypeDesc.ofDescriptor("(D)Ljava/lang/Double;"));
-      default -> { }
+      case INT ->
+          b.invokestatic(
+              ClassDesc.of("java.lang.Integer"),
+              "valueOf",
+              MethodTypeDesc.ofDescriptor("(I)Ljava/lang/Integer;"));
+      case LONG ->
+          b.invokestatic(
+              ClassDesc.of("java.lang.Long"),
+              "valueOf",
+              MethodTypeDesc.ofDescriptor("(J)Ljava/lang/Long;"));
+      case FLOAT ->
+          b.invokestatic(
+              ClassDesc.of("java.lang.Float"),
+              "valueOf",
+              MethodTypeDesc.ofDescriptor("(F)Ljava/lang/Float;"));
+      case DOUBLE ->
+          b.invokestatic(
+              ClassDesc.of("java.lang.Double"),
+              "valueOf",
+              MethodTypeDesc.ofDescriptor("(D)Ljava/lang/Double;"));
+      default -> {}
     }
   }
 
   /** Replayed by the camera estimator; hook signatures match the originals. */
-  private static String cameraHook (InvokeInstruction call)
-  {
+  private static String cameraHook(InvokeInstruction call) {
     if (call.opcode() != Opcode.INVOKESTATIC) return null;
     String owner = call.owner().asInternalName();
     String name = call.name().stringValue();
@@ -221,50 +250,61 @@ public final class SkGfxAgent
         default -> null;
       };
     }
-    if (owner.equals("org/lwjgl/opengl/GL15") && name.equals("glBindBuffer") && desc.equals("(II)V")) return "bindBuffer";
-    if (owner.equals(GL12) && name.equals("glDrawRangeElements") && desc.equals("(IIIIIJ)V")) return "drawRangeElements";
+    if (owner.equals("org/lwjgl/opengl/GL15")
+        && name.equals("glBindBuffer")
+        && desc.equals("(II)V")) return "bindBuffer";
+    if (owner.equals(GL12) && name.equals("glDrawRangeElements") && desc.equals("(IIIIIJ)V"))
+      return "drawRangeElements";
     return null;
   }
 
   /** Counted, not replaced: the HUD split needs to know the 3D world was drawn. */
-  private static boolean isDraw (InvokeInstruction call)
-  {
+  private static boolean isDraw(InvokeInstruction call) {
     if (call.opcode() != Opcode.INVOKESTATIC) return false;
     String owner = call.owner().asInternalName();
     if (!owner.equals(GL11) && !owner.equals(GL12)) return false;
     String name = call.name().stringValue();
-    return name.equals("glDrawElements") || name.equals("glDrawArrays") || name.equals("glDrawRangeElements");
+    return name.equals("glDrawElements")
+        || name.equals("glDrawArrays")
+        || name.equals("glDrawRangeElements");
   }
 
   /** The hook runs first so a multisampled target is resolved. */
-  private static boolean isReadBack (InvokeInstruction call)
-  {
+  private static boolean isReadBack(InvokeInstruction call) {
     if (call.opcode() != Opcode.INVOKESTATIC) return false;
     String owner = call.owner().asInternalName();
     String name = call.name().stringValue();
     if (owner.equals(GL12)) return name.equals("glCopyTexSubImage3D");
-    return owner.equals(GL11) && (name.equals("glReadPixels") || name.equals("glCopyTexSubImage2D")
-      || name.equals("glCopyTexImage2D") || name.equals("glCopyPixels"));
+    return owner.equals(GL11)
+        && (name.equals("glReadPixels")
+            || name.equals("glCopyTexSubImage2D")
+            || name.equals("glCopyTexImage2D")
+            || name.equals("glCopyPixels"));
   }
 
   /** Null for calls left alone. */
-  private static String hookMethod (InvokeInstruction call, boolean hudSplit)
-  {
+  private static String hookMethod(InvokeInstruction call, boolean hudSplit) {
     if (call.opcode() != Opcode.INVOKESTATIC) return null;
     String owner = call.owner().asInternalName();
     String name = call.name().stringValue();
     String desc = call.type().stringValue();
-    if (owner.equals(GLFW) && name.equals("glfwSwapBuffers") && desc.equals("(J)V")) return "swapBuffers";
-    if (owner.equals(GL11) && name.equals("glViewport") && desc.equals("(IIII)V")) return "viewport";
+    if (owner.equals(GLFW) && name.equals("glfwSwapBuffers") && desc.equals("(J)V"))
+      return "swapBuffers";
+    if (owner.equals(GL11) && name.equals("glViewport") && desc.equals("(IIII)V"))
+      return "viewport";
     if (owner.equals(GL11) && name.equals("glScissor") && desc.equals("(IIII)V")) return "scissor";
-    if (owner.equals(GL30) && name.equals("glBindFramebuffer") && desc.equals("(II)V")) return "bindFramebuffer";
+    if (owner.equals(GL30) && name.equals("glBindFramebuffer") && desc.equals("(II)V"))
+      return "bindFramebuffer";
     if (SkGfxHook.FX && owner.equals(GL11)) {
-      // Post-processing needs the world pass's projection: the game's own glFrustum call says what it is.
+      // Post-processing needs the world pass's projection: the game's own glFrustum call says what
+      // it is.
       if (name.equals("glMatrixMode") && desc.equals("(I)V")) return "matrixMode";
       if (name.equals("glFrustum") && desc.equals("(DDDDDD)V")) return "frustum";
       // Most engines set the projection as a matrix of their own instead.
-      if (name.equals("glLoadMatrixf") && desc.equals("(Ljava/nio/FloatBuffer;)V")) return "loadMatrixf";
-      if (name.equals("glMultMatrixf") && desc.equals("(Ljava/nio/FloatBuffer;)V")) return "multMatrixf";
+      if (name.equals("glLoadMatrixf") && desc.equals("(Ljava/nio/FloatBuffer;)V"))
+        return "loadMatrixf";
+      if (name.equals("glMultMatrixf") && desc.equals("(Ljava/nio/FloatBuffer;)V"))
+        return "multMatrixf";
       if (name.equals("glLoadIdentity") && desc.equals("()V")) return "loadIdentity";
     }
     if (hudSplit && owner.equals(GL11)) {
@@ -276,17 +316,18 @@ public final class SkGfxAgent
     return null;
   }
 
-  static boolean mentionsInterceptedOwner (byte[] bytes)
-  {
+  static boolean mentionsInterceptedOwner(byte[] bytes) {
     return mentionsInterceptedOwner(bytes, SkGfxHook.FRAME_GEN);
   }
 
   /** Frame generation also replaces GL15.glBindBuffer. */
-  static boolean mentionsInterceptedOwner (byte[] bytes, boolean camera)
-  {
+  static boolean mentionsInterceptedOwner(byte[] bytes, boolean camera) {
     if (SkGfxTrace.ENABLED) return contains(bytes, OWNER_GLFW) || contains(bytes, OWNER_GL_PREFIX);
-    return contains(bytes, OWNER_GLFW) || contains(bytes, OWNER_GL11) || contains(bytes, OWNER_GL12)
-      || contains(bytes, OWNER_GL30) || (camera && contains(bytes, OWNER_GL15));
+    return contains(bytes, OWNER_GLFW)
+        || contains(bytes, OWNER_GL11)
+        || contains(bytes, OWNER_GL12)
+        || contains(bytes, OWNER_GL30)
+        || (camera && contains(bytes, OWNER_GL15));
   }
 
   private static final byte[] OWNER_GLFW = GLFW.getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -294,10 +335,10 @@ public final class SkGfxAgent
   private static final byte[] OWNER_GL12 = GL12.getBytes(java.nio.charset.StandardCharsets.UTF_8);
   private static final byte[] OWNER_GL30 = GL30.getBytes(java.nio.charset.StandardCharsets.UTF_8);
   private static final byte[] OWNER_GL15 = GL15.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-  private static final byte[] OWNER_GL_PREFIX = GL_PREFIX.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+  private static final byte[] OWNER_GL_PREFIX =
+      GL_PREFIX.getBytes(java.nio.charset.StandardCharsets.UTF_8);
 
-  private static boolean contains (byte[] haystack, byte[] needle)
-  {
+  private static boolean contains(byte[] haystack, byte[] needle) {
     outer:
     for (int i = 0; i <= haystack.length - needle.length; i++) {
       for (int j = 0; j < needle.length; j++) {
@@ -308,5 +349,5 @@ public final class SkGfxAgent
     return false;
   }
 
-  private SkGfxAgent () { }
+  private SkGfxAgent() {}
 }
