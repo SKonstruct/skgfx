@@ -2,3 +2,6 @@
 # developer trace output of -Dskgfx.trace
 skgfx-trace-*.txt
 skgfx-trace.trigger
+
+# Claude Code: personal overrides stay local
+.claude/settings.local.json
