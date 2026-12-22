@@ -20,3 +20,4 @@ Durable decisions and gotchas that the code, README and git history do not carry
 
 ## Releases
 - The pom version and a `v*` tag publish a release through CI; SKradle picks up the newest release by itself, so check the run went green.
+- Licence: MPL-2.0, because the GPL-3.0 iOS app compiles `mobile/` in. It must stay GPL-compatible: no non-commercial licence and never MPL Exhibit B.
