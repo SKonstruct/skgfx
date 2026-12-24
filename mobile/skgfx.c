@@ -520,8 +520,9 @@ static GLenum coverage_dst_alpha(GLenum dfactor) { return dfactor == GL_ONE ? GL
 static void h_draw(int depth_test) {
     if (!depth_test) return;
     g.world_draws++;
-    // The world's projection, from gl4es' own matrix (cheap: a copy), every few depth-tested draws.
-    if (g.fx_active && g.glGetFloatv_gl4es && (g.world_draws & 15) == 1) {
+    // The world's projection, from gl4es' own matrix (cheap: a copy), every few depth-tested draws. Not after the HUD
+    // start: the HUD's own 3D pictures have another one, and with a HUD layer the effects run after them.
+    if (g.fx_active && !g.ui_active && g.glGetFloatv_gl4es && (g.world_draws & 15) == 1) {
         GLfloat m[16];
         float f[6];
         g.glGetFloatv_gl4es(0x0BA7 /* GL_PROJECTION_MATRIX */, m);
@@ -975,6 +976,7 @@ static int fx_build(void) {
     glUniform1i(fxu.final_scene, 0);
     glUniform1i(fxu.final_ao, 1);
     glUniform1i(fxu.final_bloom, 2);
+    g.fx_built = 1;
     return 1;
 }
 
@@ -1123,11 +1125,12 @@ int skgfx_present(unsigned window_fbo, int nw, int nh) {
     glViewport(0, 0, nw, nh);
     fullscreen_setup(&s);
     // The shader effects over the scene (they bind their own targets, so the window is bound again after them). Without
-    // a HUD layer they already ran at the HUD start and the scene holds the result.
-    GLuint source = (g.hud_eff && !g.fx_done) ? run_fx() : g.scene.tex;
-    if (g.fx_done)
+    // a HUD layer they already ran at the HUD start and the scene holds the result. A frame whose HUD start was missed has
+    // the HUD in the scene: no effects, or the world's occlusion shows through the game's windows.
+    GLuint source = g.ui_active ? run_fx() : g.scene.tex;
+    if (g.fx_done || g.ui_active)
         fx_idle_frames = 0;  // a frame with a HUD start: the idle count is of frames in a row
-    else if (g.fx_active && !g.hud_eff)
+    else if (g.fx_active)
         fx_note_idle();
     glBindFramebuffer(GL_FRAMEBUFFER, window_fbo);
     glViewport(0, 0, nw, nh);
