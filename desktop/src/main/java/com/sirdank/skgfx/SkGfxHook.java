@@ -118,6 +118,7 @@ public final class SkGfxHook {
                     + ", frame generation "
                     + (FRAME_GEN ? "on" : "off"));
         }
+        renderThread = Thread.currentThread();
         checkContext(window);
         SkGfxPacer p = pacer;
         boolean mayGenerate = p != null && p.beginFrame(window);
@@ -216,6 +217,7 @@ public final class SkGfxHook {
 
     private static boolean firstSwapLogged;
     private static long lastWindow;
+    private static Thread renderThread;
 
     /**
      * New window, new GL context: our objects are forgotten, not deleted (their names mean something
@@ -244,7 +246,8 @@ public final class SkGfxHook {
         // Only a bind that sets the draw framebuffer says where the game draws.
         if (!reads) onDefaultFramebuffer = framebuffer == 0;
         if (active && framebuffer == 0 && pipeline != null) {
-            checkContext(GLFW.glfwGetCurrentContext());
+            // A worker's shared context is not a recreated window.
+            if (Thread.currentThread() == renderThread) checkContext(GLFW.glfwGetCurrentContext());
             if (pipeline != null)
                 framebuffer = redirected(target, framebuffer, pipeline.framebuffer(), pipeline.readFramebuffer());
         }
@@ -684,6 +687,7 @@ public final class SkGfxHook {
     private static void restoreSceneState() {
         GL11.glBlendFunc(blendSrc, blendDst);
         if (haveViewport) GL11.glViewport(scaledPos(vx), scaledPos(vy), scaledRect(vw, SCALE), scaledRect(vh, SCALE));
+        else if (pipeline != null) GL11.glViewport(0, 0, pipeline.scaledWidth(), pipeline.scaledHeight());
         if (haveScissor) GL11.glScissor(scaledPos(sx), scaledPos(sy), scaledRect(sw, SCALE), scaledRect(sh, SCALE));
     }
 

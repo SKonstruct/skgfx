@@ -231,17 +231,19 @@ final class SkGfxPacer {
     }
 
     private void waitUntil(long target) {
+        // Forgotten here too: once the margin exceeds the frame spacing, nothing below sleeps.
+        if (parkOvershoot > 0) parkOvershoot -= parkOvershoot / 64;
         long left;
         while ((left = target - System.nanoTime()) > 0) {
+            // An interrupted park returns at once and would turn the wait into a busy loop.
+            if (Thread.currentThread().isInterrupted()) return;
             long margin = spinMargin(overshoot());
             if (left > margin + 500_000L) {
                 long request = left - margin;
                 long start = System.nanoTime();
                 LockSupport.parkNanos(request);
-                long overshoot = Math.max(0, System.nanoTime() - start - request);
-                // Remember the worst recent overshoot, forgetting it slowly (timers can get finer or
-                // coarser).
-                parkOvershoot = Math.max(overshoot, parkOvershoot - parkOvershoot / 64);
+                // Remember the worst recent overshoot.
+                parkOvershoot = Math.max(parkOvershoot, System.nanoTime() - start - request);
             } else {
                 Thread.onSpinWait();
             }
