@@ -42,7 +42,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y glslang-tools
 
       - name: Build and test
+        if: runner.os != 'Windows'
         run: ./mvnw -B verify
+
+      # Without unzip (Git Bash there has none) mvnw downloads the .tar.gz, which cannot match the .zip's checksum.
+      - name: Build and test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\mvnw.cmd -B verify
 
       - name: Upload agent jar
         if: matrix.os == 'ubuntu-latest'
