@@ -81,6 +81,14 @@ final class SkGfxPipeline {
         return blitAvailable;
     }
 
+    int scaledWidth() {
+        return scaledWidth;
+    }
+
+    int scaledHeight() {
+        return scaledHeight;
+    }
+
     int framebuffer() {
         if (inUi) return uiSamples > 0 ? uiMsaaFramebuffer : uiFramebuffer;
         return samples > 0 ? msaaFramebuffer : framebuffer;
