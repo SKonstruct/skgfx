@@ -4,6 +4,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: saturday
+      time: "04:30" # UTC
     commit-message:
       prefix: "ci(deps)"
 
@@ -11,5 +13,7 @@ updates:
     directory: /desktop
     schedule:
       interval: weekly
+      day: saturday
+      time: "04:30" # UTC
     commit-message:
       prefix: "chore(deps)"
