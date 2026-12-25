@@ -6,6 +6,7 @@ import static org.lwjgl.opengl.GL30.*;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.util.List;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL;
@@ -17,7 +18,7 @@ import org.lwjgl.opengl.GL;
  * projection into an offscreen target with a depth texture, like the game's; the chain runs over it
  * and the picture before and after is written as PNG. Prints the cost per frame: {@code java
  * [-XstartOnFirstThread] -cp target/classes:target/test-classes:<lwjgl jars and natives>
- * com.sirdank.skgfx.SkGfxFxHarness [width height [outDir]]}
+ * com.sirdank.skgfx.SkGfxFxHarness [width height [outDir]]}, with the agent's own {@code -Dskgfx.fx.*} options.
  */
 public final class SkGfxFxHarness {
     private static void box(float x, float z, float w, float h, float d, float r, float g, float b) {
@@ -164,11 +165,19 @@ public final class SkGfxFxHarness {
         SkGfxFxSettings settings;
         try (java.io.InputStream in = SkGfxFxSettings.class.getResourceAsStream(SkGfxFxSettings.RESOURCE)) {
             settings = SkGfxFxSettings.load(
-                    new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8), id -> null);
+                    new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8),
+                    id -> System.getProperty("skgfx.fx." + id));
         } catch (java.io.IOException e) {
             throw new IllegalStateException(e);
         }
         SkGfxFx fx = new SkGfxFx(settings);
+        double c = Math.sqrt(0.5);
+        fx.world(
+                new double[] {0, c, c},
+                List.of(
+                        new SkGfxLights.Light(-0.3f, 0.9f, 0.3f, 0.8f, 0.75f, 0.65f, 0f),
+                        new SkGfxLights.Light(-6f, 2f, -24f, 1.6f, 0.9f, 0.35f, 5f),
+                        new SkGfxLights.Light(5f, 1f, -26f, 0.2f, 0.7f, 1.8f, 5f)));
         fx.apply(fbo, color, depth, w, h, frustum);
         int error = glGetError();
         if (error != GL_NO_ERROR) System.out.println("GL error 0x" + Integer.toHexString(error) + " after apply");
@@ -204,7 +213,7 @@ public final class SkGfxFxHarness {
         }
         glFinish();
         long start = System.nanoTime();
-        int runs = 50;
+        int runs = 200;
         for (int i = 0; i < runs; i++) {
             fx.apply(fbo, color, depth, w, h, frustum);
             fx.restoreRaw(fbo, w, h, true);

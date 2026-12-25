@@ -23,6 +23,16 @@ void skgfx_set_config(int enabled, float scale, float sharpen, int hud);
 // extensions; without them this does nothing.
 void skgfx_set_fx(int on);
 
+// Any thread, any time. How much the shader effects do; without this call SKGFX_FX_LOW, the look skgfx_set_fx alone has
+// always given. Medium and up run another chain (ES 3): horizon-based occlusion, shadows away from the area's own
+// light, the light and glow of its lamps, a wide multi-level bloom, edge anti-aliasing, local contrast, split toning
+// and dithering. High adds light bounced between surfaces, relief on textures, a rim light, keeps smoke and fire out of
+// the shading and, when the scene is smaller than the window, upscales along edges. Ultra adds floor reflections, haze
+// and more samples. A quality the GPU refuses falls back to low. Never changes the size the game is told. Values
+// outside the range are clamped.
+enum { SKGFX_FX_LOW, SKGFX_FX_MEDIUM, SKGFX_FX_HIGH, SKGFX_FX_ULTRA };
+void skgfx_set_fx_quality(int quality);
+
 // The size the game should believe its window is, for a native window of nw x nh. With the offscreen
 // path off the platform reports its own surface size, so this returns the input unchanged. Any thread.
 //
@@ -34,8 +44,8 @@ void skgfx_set_fx(int on);
 //     otherwise round(scale * nw) x round(scale * nh) (scene and HUD at the scene's size; scale 1 is the window
 //     itself).
 // The effects only decide WHERE the chain runs: with a HUD layer, at present time on the scene target; without one,
-// once per frame at the HUD start (the first full-window glOrtho after 20 depth-tested draws), writing the result back
-// into the scene before the game draws the HUD over it. Either way the HUD is never inside the effects.
+// once per frame at the HUD start (the first full-window glOrtho after 20 depth-tested draws), and the game draws the
+// HUD over the result; the scene itself is never written. Either way the HUD is never inside the effects.
 void skgfx_believed_size(int nw, int nh, int *bw, int *bh);
 
 // Whether the offscreen path is wanted and has not failed. Any thread.

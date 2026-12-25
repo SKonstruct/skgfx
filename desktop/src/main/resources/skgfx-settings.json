@@ -12,9 +12,54 @@
       "description": "How far, in world units, an object shades its surroundings."
     },
     "aoQuality": {
-      "type": "int", "min": 0, "max": 2, "default": 2,
-      "label": "Occlusion quality",
-      "description": "0 fast (8 samples), 1 balanced (12), 2 best (20). Costs GPU time."
+      "type": "int", "min": 0, "max": 3, "default": 2,
+      "label": "Lighting quality",
+      "description": "Samples for occlusion, bounced light and shadows: 0 fast, 1 balanced, 2 high, 3 ultra. Costs GPU time."
+    },
+    "gi": {
+      "type": "float", "min": 0, "max": 2, "default": 0.6,
+      "label": "Bounced light",
+      "description": "Surfaces pick up the colour of what is next to them. 0 turns it off."
+    },
+    "shadows": {
+      "type": "float", "min": 0, "max": 1, "default": 0.55,
+      "label": "Shadows",
+      "description": "Characters and objects cast shadows away from the area's own light. 0 turns them off."
+    },
+    "shadowLength": {
+      "type": "float", "min": 0.1, "max": 4, "default": 1.1,
+      "label": "Shadow length",
+      "description": "How far, in world units, a shadow can reach."
+    },
+    "lamps": {
+      "type": "float", "min": 0, "max": 2, "default": 0.7,
+      "label": "Lamp light",
+      "description": "Fires, lamps and other lights of the level light their surroundings pixel by pixel."
+    },
+    "lampGlow": {
+      "type": "float", "min": 0, "max": 1, "default": 0.25,
+      "label": "Lamp glow",
+      "description": "The air around the level's lights glows."
+    },
+    "rim": {
+      "type": "float", "min": 0, "max": 1, "default": 0.3,
+      "label": "Rim light",
+      "description": "Lights the edges that face the light, so characters stand out."
+    },
+    "relief": {
+      "type": "float", "min": 0, "max": 1, "default": 0.35,
+      "label": "Surface relief",
+      "description": "Lights painted textures as if they had depth."
+    },
+    "outline": {
+      "type": "float", "min": 0, "max": 1, "default": 0,
+      "label": "Outline",
+      "description": "Dark ink line around characters and objects."
+    },
+    "reflections": {
+      "type": "float", "min": 0, "max": 1, "default": 0,
+      "label": "Floor reflections",
+      "description": "Level floors mirror what stands on them. Costs GPU time."
     },
     "bloom": {
       "type": "float", "min": 0, "max": 3, "default": 0.5,
@@ -26,20 +71,124 @@
       "label": "Bloom threshold",
       "description": "How bright (in luminance) something must be before it glows. Higher keeps sunlit areas crisp."
     },
+    "bloomSpread": {
+      "type": "float", "min": 0, "max": 1, "default": 0.55,
+      "label": "Bloom spread",
+      "description": "0 keeps the glow close to its source, 1 lets it fill the air around it."
+    },
+    "effectGlow": {
+      "type": "float", "min": 0, "max": 2, "default": 0.6,
+      "label": "Effect glow",
+      "description": "Extra glow from fire, magic and other effects drawn as light."
+    },
+    "shafts": {
+      "type": "float", "min": 0, "max": 1, "default": 0,
+      "label": "Light shafts",
+      "description": "Rays from a bright sky, away from the light."
+    },
+    "haze": {
+      "type": "float", "min": 0, "max": 1, "default": 0.15,
+      "label": "Haze",
+      "description": "Distant parts take on the colour of the air."
+    },
+    "hazeStart": {
+      "type": "float", "min": 0, "max": 100, "default": 13,
+      "label": "Haze start",
+      "description": "Distance from the camera, in world units, where haze begins."
+    },
+    "tiltShift": {
+      "type": "float", "min": 0, "max": 1, "default": 0,
+      "label": "Tilt-shift",
+      "description": "Blurs the top and bottom of the picture like a photo of a miniature."
+    },
+    "clarity": {
+      "type": "float", "min": 0, "max": 1, "default": 0.3,
+      "label": "Clarity",
+      "description": "Local contrast: brings out texture without changing overall brightness."
+    },
     "saturation": {
       "type": "float", "min": 0, "max": 3, "default": 1.05,
       "label": "Saturation",
       "description": "Colour strength. 1 leaves the game's colours as they are."
+    },
+    "vibrance": {
+      "type": "float", "min": 0, "max": 1, "default": 0.15,
+      "label": "Vibrance",
+      "description": "Strengthens only the dull colours."
     },
     "contrast": {
       "type": "float", "min": 0.25, "max": 3, "default": 1.03,
       "label": "Contrast",
       "description": "Distance between dark and light. 1 leaves the game as it is."
     },
+    "look": {
+      "type": "int", "min": 0, "max": 5, "default": 0,
+      "label": "Colour look",
+      "description": "0 none, 1 golden hour, 2 teal and orange, 3 moonlight, 4 storybook, 5 dusk."
+    },
+    "lookStrength": {
+      "type": "float", "min": 0, "max": 1, "default": 0.6,
+      "label": "Look strength",
+      "description": "How much of the colour look to apply."
+    },
     "vignette": {
       "type": "float", "min": 0, "max": 1, "default": 0.1,
       "label": "Vignette",
       "description": "Darkens the corners of the screen."
+    },
+    "grain": {
+      "type": "float", "min": 0, "max": 1, "default": 0,
+      "label": "Film grain",
+      "description": "Fine fixed grain, strongest in dark areas."
+    },
+    "antialias": {
+      "type": "int", "min": 0, "max": 1, "default": 1,
+      "label": "Edge smoothing",
+      "description": "1 smooths jagged edges of the scene; the HUD is not touched."
+    }
+  },
+  "qualities": {
+    "low": {
+      "label": "Low",
+      "description": "Occlusion, bloom and colours only, at the lowest GPU cost.",
+      "values": {"aoQuality": 0, "gi": 0, "shadows": 0, "lamps": 0, "lampGlow": 0, "rim": 0, "relief": 0, "effectGlow": 0, "haze": 0, "clarity": 0, "vibrance": 0, "antialias": 0}
+    },
+    "medium": {
+      "label": "Medium",
+      "description": "Adds shadows, lamp light, relief and smooth edges.",
+      "values": {"aoQuality": 1, "gi": 0, "haze": 0, "clarity": 0, "contrast": 1}
+    },
+    "high": {
+      "label": "High",
+      "description": "Adds bounced light and haze, with finer lighting. The defaults.",
+      "values": {}
+    },
+    "ultra": {
+      "label": "Ultra",
+      "description": "Everything, with the finest lighting. For strong graphics cards.",
+      "values": {"aoQuality": 3, "ao": 1, "gi": 1, "shadows": 0.6, "shadowLength": 1.6, "lamps": 1, "lampGlow": 0.35, "rim": 0.4, "relief": 0.45, "reflections": 0.35, "bloom": 0.7, "bloomSpread": 0.65, "effectGlow": 0.9, "shafts": 0.2, "haze": 0.2, "clarity": 0.4, "vibrance": 0.2}
+    }
+  },
+  "presets": {
+    "balanced": {
+      "label": "Balanced",
+      "description": "The quality level's own look.",
+      "values": {}
+    },
+    "crisp": {
+      "label": "Crisp",
+      "description": "Clean and close to the original.",
+      "values": {"bloom": 0.3, "haze": 0, "rim": 0.15, "clarity": 0.4, "vignette": 0, "saturation": 1, "contrast": 1}
+    },
+    "cinematic": {
+      "label": "Cinematic",
+      "description": "Warm highlights, cool shadows, haze and light shafts.",
+      "values": {"shadowLength": 1.6, "rim": 0.45, "bloom": 0.8, "bloomSpread": 0.7, "effectGlow": 0.9, "shafts": 0.2, "haze": 0.35, "hazeStart": 11, "clarity": 0.35, "look": 2, "lookStrength": 0.55, "contrast": 1.06, "vignette": 0.28}
+    },
+    "ink": {
+      "label": "Ink",
+      "description": "Comic look with drawn outlines.",
+      "values": {"outline": 0.75, "rim": 0.2, "haze": 0, "clarity": 0.45, "saturation": 1.12, "contrast": 1.08}
     }
   }
 }

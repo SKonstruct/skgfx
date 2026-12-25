@@ -49,7 +49,7 @@ final class SkGfxPipeline {
     private boolean hasFrame;
     private boolean minimizedLogged;
     private int historyTexture, historyFramebuffer;
-    private boolean historyValid;
+    private boolean historyValid, historyHud;
     private static Boolean blitAvailable;
 
     /** Transparent real-resolution layer the HUD pass is redirected into (see beginUi). */
@@ -62,6 +62,12 @@ final class SkGfxPipeline {
 
     private int uiSamples, uiMsaaFramebuffer, uiMsaaColor, uiMsaaDepth;
     private int genFramebuffer, genTexture;
+
+    /** Finished window pictures waiting for their moment (see {@link #queue}). */
+    private int[] queueFramebuffers = new int[0], queueTextures = new int[0];
+
+    /** Where {@link #draw} puts the finished picture: the window, or one of the queue's. */
+    private int outputFramebuffer;
 
     /**
      * The game runs with LWJGL NoChecks: a missing entry point is a JVM crash, so blit and
@@ -166,17 +172,20 @@ final class SkGfxPipeline {
             throw new IllegalStateException("HUD framebuffer incomplete");
         }
         createUiMultisample();
-        if (uiProgram == 0) {
-            uiProgram = program(VERTEX_SOURCE, """
+        ensureUiProgram();
+    }
+
+    private void ensureUiProgram() {
+        if (uiProgram != 0) return;
+        uiProgram = program(VERTEX_SOURCE, """
               #version 120
               uniform sampler2D uTex;
               void main() { gl_FragColor = texture2D(uTex, gl_TexCoord[0].st); }
               """);
-            int savedProgram = glGetInteger(GL_CURRENT_PROGRAM);
-            glUseProgram(uiProgram);
-            glUniform1i(glGetUniformLocation(uiProgram, "uTex"), 0);
-            glUseProgram(savedProgram);
-        }
+        int savedProgram = glGetInteger(GL_CURRENT_PROGRAM);
+        glUseProgram(uiProgram);
+        glUniform1i(glGetUniformLocation(uiProgram, "uTex"), 0);
+        glUseProgram(savedProgram);
     }
 
     /** Leaves the game drawing into the multisampled layer. */
@@ -215,9 +224,14 @@ final class SkGfxPipeline {
 
     private void ensureGen() {
         if (genFramebuffer != 0) return;
+        genTexture = windowTexture();
+        genFramebuffer = framebufferFor(genTexture);
+    }
+
+    private int windowTexture() {
         int savedTexture = glGetInteger(GL_TEXTURE_BINDING_2D);
-        genTexture = glGenTextures();
-        glBindTexture(GL_TEXTURE_2D, genTexture);
+        int texture = glGenTextures();
+        glBindTexture(GL_TEXTURE_2D, texture);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -226,12 +240,94 @@ final class SkGfxPipeline {
                 GL_TEXTURE_2D, 0, GL_RGBA8, realWidth, realHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, (java.nio.ByteBuffer)
                         null);
         glBindTexture(GL_TEXTURE_2D, savedTexture);
-        genFramebuffer = glGenFramebuffers();
-        glBindFramebuffer(GL_FRAMEBUFFER, genFramebuffer);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, genTexture, 0);
+        return texture;
+    }
+
+    private static int framebufferFor(int texture) {
+        int target = glGenFramebuffers();
+        glBindFramebuffer(GL_FRAMEBUFFER, target);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
             throw new IllegalStateException("generated-frame framebuffer incomplete");
         }
+        return target;
+    }
+
+    /** As {@link #draw}, but kept for {@link #present} instead of shown. */
+    void queue(int index, float blend, SkGfxCamera.Estimate camera) {
+        if (index >= queueFramebuffers.length) {
+            queueFramebuffers = java.util.Arrays.copyOf(queueFramebuffers, index + 1);
+            queueTextures = java.util.Arrays.copyOf(queueTextures, index + 1);
+        }
+        ensureUiProgram();
+        if (queueFramebuffers[index] == 0) {
+            queueTextures[index] = windowTexture();
+            queueFramebuffers[index] = framebufferFor(queueTextures[index]);
+        }
+        outputFramebuffer = queueFramebuffers[index];
+        try {
+            draw(blend, camera);
+        } finally {
+            outputFramebuffer = 0;
+        }
+    }
+
+    /**
+     * Draws a queued picture into the window from the middle of the game's frame: everything it had
+     * set, both framebuffer bindings included, is as before afterwards.
+     */
+    void present(int index, Runnable swap) {
+        int drawBinding = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
+        int readBinding = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
+        int savedProgram = glGetInteger(GL_CURRENT_PROGRAM);
+        glPushAttrib(SAVED_STATE);
+        try {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            fullScreenState();
+            glViewport(0, 0, realWidth, realHeight);
+            glUseProgram(uiProgram);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, queueTextures[index]);
+            drawFullScreenQuad();
+            swap.run();
+        } finally {
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawBinding);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, readBinding);
+            glUseProgram(savedProgram);
+            glPopAttrib();
+        }
+    }
+
+    /** Every pass of the agent's saves this and then calls {@link #fullScreenState}. */
+    static final int SAVED_STATE = GL_ENABLE_BIT
+            | GL_COLOR_BUFFER_BIT
+            | GL_DEPTH_BUFFER_BIT
+            | GL_TEXTURE_BIT
+            | GL_CURRENT_BIT
+            | GL_VIEWPORT_BIT
+            | GL_SCISSOR_BIT
+            | GL_STENCIL_BUFFER_BIT
+            | GL_POLYGON_BIT;
+
+    static void fullScreenState() {
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_ALPHA_TEST);
+        glDisable(GL_CULL_FACE); // a face left culled by the game would cull the full-screen quad
+        for (int plane = 0; plane < 6; plane++) glDisable(GL_CLIP_PLANE0 + plane);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glColorMask(true, true, true, true);
+    }
+
+    private void disposeQueue() {
+        for (int i = 0; i < queueFramebuffers.length; i++) {
+            if (queueFramebuffers[i] != 0) glDeleteFramebuffers(queueFramebuffers[i]);
+            if (queueTextures[i] != 0) glDeleteTextures(queueTextures[i]);
+        }
+        queueFramebuffers = new int[0];
+        queueTextures = new int[0];
     }
 
     private void disposeUiMultisample() {
@@ -296,19 +392,10 @@ final class SkGfxPipeline {
         if (!inUi || uiFramebuffer == 0) return;
         resolveUi();
         int savedProgram = glGetInteger(GL_CURRENT_PROGRAM);
-        glPushAttrib(GL_ENABLE_BIT
-                | GL_COLOR_BUFFER_BIT
-                | GL_DEPTH_BUFFER_BIT
-                | GL_TEXTURE_BIT
-                | GL_CURRENT_BIT
-                | GL_VIEWPORT_BIT
-                | GL_SCISSOR_BIT
-                | GL_STENCIL_BUFFER_BIT);
+        glPushAttrib(SAVED_STATE);
         try {
             glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-            glDisable(GL_DEPTH_TEST);
-            glDisable(GL_STENCIL_TEST);
-            glDisable(GL_SCISSOR_TEST);
+            fullScreenState();
             glEnable(GL_BLEND);
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             glViewport(0, 0, scaledWidth, scaledHeight);
@@ -360,8 +447,19 @@ final class SkGfxPipeline {
         return width <= 0 || height <= 0;
     }
 
+    /**
+     * The window changed size and the last frame went with the old target: the window's own buffer is
+     * empty, and swapping it would flash black.
+     */
+    boolean resized() {
+        return resized;
+    }
+
+    private boolean resized;
+
     /** False when there is nothing of ours to show and the window should stay as the game drew it. */
     boolean prepare(long window) {
+        resized = false;
         GLFW.glfwGetFramebufferSize(window, widthBuf, heightBuf);
         // Minimized (0 x 0): keep the targets for when the window comes back instead of rebuilding them
         // 1 x 1 and again.
@@ -376,13 +474,40 @@ final class SkGfxPipeline {
             }
             return false;
         }
+        boolean first = realWidth == 0;
         boolean fresh = ensure(window);
+        resized = fresh && !first;
         if (fresh) historyValid = false;
         if (fresh || !hasFrame) return false;
+        // Without a HUD start the game's windows are already in the scene: no effects over those.
         if (!sceneResolvedForUi) resolve();
-        runFx();
         resolveUi();
         return true;
+    }
+
+    /** With the plain blend set up instead when the shader is refused, now and from then on. */
+    private void reproject(double[] toCur, double[] toPrev, double[] frustum, float phase) {
+        try {
+            useReprojection(toCur, toPrev, frustum, phase);
+        } catch (Throwable t) {
+            System.err.println("[skgfx] camera reprojection stopped after error: " + t);
+            reprojectionOn = false;
+            while (glGetError() != GL_NO_ERROR) {} // not the game's
+            useBlend(phase, 0f);
+        }
+    }
+
+    private void useBlend(float blend, float sharpen) {
+        glUseProgram(program);
+        glUniform2f(texelUniform, 1f / scaledWidth, 1f / scaledHeight);
+        glUniform1f(sharpenUniform, sharpen);
+        glUniform1f(blendUniform, blend);
+        if (blend < 1f) {
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, historyTexture);
+        }
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, colorTexture);
     }
 
     /**
@@ -513,6 +638,7 @@ final class SkGfxPipeline {
                 glFinish();
                 start = System.nanoTime();
             }
+            fx.world(SkGfxHook.worldUp(), SkGfxHook.lights().take());
             fx.apply(framebuffer, colorTexture, depthTexture, scaledWidth, scaledHeight, SkGfxHook.worldFrustum());
             if (timing) {
                 glFinish();
@@ -525,6 +651,19 @@ final class SkGfxPipeline {
                     fxFrames = 0;
                 }
             }
+        } catch (Throwable t) {
+            fxFailed(t);
+        }
+    }
+
+    private boolean solidTaken;
+
+    /** The first time each frame the game stops writing depth; see {@link SkGfxFx#solidDone}. */
+    void solidDone() {
+        if (solidTaken || fx == null || framebuffer == 0) return;
+        solidTaken = true;
+        try {
+            fx.solidDone(samples > 0 ? msaaFramebuffer : framebuffer, scaledWidth, scaledHeight);
         } catch (Throwable t) {
             fxFailed(t);
         }
@@ -543,22 +682,40 @@ final class SkGfxPipeline {
         while (glGetError() != GL_NO_ERROR) {} // not the game's
     }
 
+    private static volatile boolean reprojectionOn = true;
+
     /** Null until needed, and for good after a failure ({@link #flowOn}). */
     private SkGfxFlow flow;
 
     private static volatile boolean flowOn = SkGfxFlow.ENABLED;
+
+    /** After this many real frames without a generated one, frames are no longer analysed ahead. */
+    private static final int IDLE_FRAMES = 30;
+
+    private int idleFrames;
 
     /**
      * Reduces the frame to a luma pyramid and, when generated frames follow, solves flow from the
      * previous one. A failure turns flow off for good; frame generation continues with reprojection
      * or blending.
      */
-    void flowFrame(boolean generating) {
+    void flowFrame(boolean generating, SkGfxCamera.Estimate camera) {
         if (!flowOn || !SkGfxHook.FRAME_GEN || !blitAvailable()) return;
+        idleFrames = generating ? 0 : idleFrames + 1;
         try {
+            if (idleFrames > IDLE_FRAMES) {
+                if (flow != null) flow.forget();
+                return;
+            }
             if (flow == null) flow = new SkGfxFlow();
-            flow.analyze(colorTexture, scaledWidth, scaledHeight);
-            if (generating) flow.solve();
+            flow.frame(
+                    colorTexture,
+                    depthTexture,
+                    camera == null ? null : camera.projection(),
+                    scaledWidth,
+                    scaledHeight,
+                    generating,
+                    camera == null ? null : camera.delta());
         } catch (Throwable t) {
             flowFailed(t);
         }
@@ -576,8 +733,22 @@ final class SkGfxPipeline {
         while (glGetError() != GL_NO_ERROR) {} // not the game's
     }
 
+    private boolean projectFlow(float phase) {
+        try {
+            flow.project(phase);
+            return true;
+        } catch (Throwable t) {
+            flowFailed(t);
+            return false;
+        }
+    }
+
+    /**
+     * Also false between a frame with a HUD start and one without: only the first has its HUD apart
+     * and the effects on its scene, and a mix of the two is neither.
+     */
     boolean canBlend() {
-        return historyValid;
+        return historyValid && historyHud == inUi;
     }
 
     /** Needs the blit entry point. */
@@ -613,6 +784,7 @@ final class SkGfxPipeline {
         // The blit left the history target bound; the swap and any overlay hook must find the window.
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         historyValid = true;
+        historyHud = inUi;
         if (flow != null) flow.swap();
     }
 
@@ -626,36 +798,29 @@ final class SkGfxPipeline {
      * instead of mixed.
      */
     void draw(float blend, SkGfxCamera.Estimate camera) {
-        // Points seen from the camera at this phase, relative to the previous (toPrev) and current
-        // (toCur) cameras.
-        double[] toCur = null, toPrev = null;
-        boolean flowReady = blend < 1f && flow != null && flow.solved() && historyValid;
-        if (!flowReady && blend < 1f && camera != null && camera.valid() && depthTexture != 0 && historyValid) {
-            double[] before = SkGfxCamera.step(camera.delta(), blend);
-            double[] after = SkGfxCamera.step(camera.delta(), 1.0 - blend);
-            if (before != null && after != null) {
-                toPrev = SkGfxCamera.affineInverse(before);
-                toCur = after;
-            }
-        }
         int savedProgram = glGetInteger(GL_CURRENT_PROGRAM);
-        glPushAttrib(GL_ENABLE_BIT
-                | GL_COLOR_BUFFER_BIT
-                | GL_DEPTH_BUFFER_BIT
-                | GL_TEXTURE_BIT
-                | GL_CURRENT_BIT
-                | GL_VIEWPORT_BIT
-                | GL_SCISSOR_BIT
-                | GL_STENCIL_BUFFER_BIT);
+        glPushAttrib(SAVED_STATE);
         try {
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            glDisable(GL_DEPTH_TEST);
-            glDisable(GL_STENCIL_TEST);
-            glDisable(GL_SCISSOR_TEST);
-            glDisable(GL_BLEND);
-            glDisable(GL_ALPHA_TEST);
-            glDisable(GL_CULL_FACE); // a face left culled by the game would cull the full-screen quad
-            glColorMask(true, true, true, true);
+            fullScreenState();
+            // Points seen from the camera at this phase, relative to the previous (toPrev) and current
+            // (toCur) cameras.
+            double[] toCur = null, toPrev = null;
+            boolean flowReady = blend < 1f && flow != null && flow.solved() && historyValid && projectFlow(blend);
+            if (!flowReady
+                    && reprojectionOn
+                    && blend < 1f
+                    && camera != null
+                    && camera.valid()
+                    && depthTexture != 0
+                    && historyValid) {
+                double[] before = SkGfxCamera.step(camera.delta(), blend);
+                double[] after = SkGfxCamera.step(camera.delta(), 1.0 - blend);
+                if (before != null && after != null) {
+                    toPrev = SkGfxCamera.affineInverse(before);
+                    toCur = after;
+                }
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, outputFramebuffer);
             glViewport(0, 0, realWidth, realHeight);
 
             if (flowReady || (toCur != null && toPrev != null)) {
@@ -665,11 +830,11 @@ final class SkGfxPipeline {
                     glBindFramebuffer(GL_FRAMEBUFFER, genFramebuffer);
                 }
                 if (flowReady) flow.useWarp(blend, colorTexture, historyTexture);
-                else useReprojection(toCur, toPrev, camera.projection(), blend);
+                else reproject(toCur, toPrev, camera.projection(), blend);
                 drawFullScreenQuad();
                 if (sharpen) {
                     // Sharpened like a real frame: second pass at window resolution.
-                    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                    glBindFramebuffer(GL_FRAMEBUFFER, outputFramebuffer);
                     glUseProgram(program);
                     glUniform2f(texelUniform, 1f / realWidth, 1f / realHeight);
                     glUniform1f(sharpenUniform, SkGfxHook.SHARPEN);
@@ -679,16 +844,7 @@ final class SkGfxPipeline {
                     drawFullScreenQuad();
                 }
             } else {
-                glUseProgram(program);
-                glUniform2f(texelUniform, 1f / scaledWidth, 1f / scaledHeight);
-                glUniform1f(sharpenUniform, SkGfxHook.SHARPEN);
-                glUniform1f(blendUniform, blend);
-                if (blend < 1f) {
-                    glActiveTexture(GL_TEXTURE1);
-                    glBindTexture(GL_TEXTURE_2D, historyTexture);
-                }
-                glActiveTexture(GL_TEXTURE0);
-                glBindTexture(GL_TEXTURE_2D, colorTexture);
+                useBlend(blend, SkGfxHook.SHARPEN);
                 drawFullScreenQuad();
             }
 
@@ -723,6 +879,7 @@ final class SkGfxPipeline {
 
     void afterSwap() {
         fxDone = false;
+        solidTaken = false;
         if (fx != null) {
             try {
                 // The next frame starts from the raw scene, not the graded one (a multisampled target is
@@ -922,6 +1079,7 @@ final class SkGfxPipeline {
         }
         disposeMultisample();
         disposeUi();
+        disposeQueue();
         if (historyFramebuffer != 0) {
             glDeleteFramebuffers(historyFramebuffer);
             historyFramebuffer = 0;

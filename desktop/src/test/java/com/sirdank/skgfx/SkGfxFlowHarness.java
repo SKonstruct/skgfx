@@ -105,6 +105,9 @@ public final class SkGfxFlowHarness {
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
         glViewport(0, 0, w, h);
         float phase = 0.5f;
+        flow.project(phase);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, w, h);
         flow.useWarp(phase, current, previous);
         SkGfxPipeline.drawFullScreenQuad();
         ByteBuffer out = BufferUtils.createByteBuffer(w * h * 4);
@@ -147,9 +150,9 @@ public final class SkGfxFlowHarness {
         glUseProgram(0); // the warp pass left its program current, and release() deletes it
         flow.release();
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        for (int unit = 2;
+        for (int unit = 3;
                 unit >= 0;
-                unit--) { // the warp pass left textures bound on all three; they are about to be deleted
+                unit--) { // the warp pass left textures bound on all four; they are about to be deleted
             glActiveTexture(GL_TEXTURE0 + unit);
             glBindTexture(GL_TEXTURE_2D, 0);
         }

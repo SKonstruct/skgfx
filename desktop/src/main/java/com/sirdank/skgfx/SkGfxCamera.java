@@ -1,9 +1,7 @@
 package com.sirdank.skgfx;
 
 import java.nio.FloatBuffer;
-import java.util.ArrayDeque;
-import java.util.HashMap;
-import java.util.HashSet;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 
@@ -14,7 +12,8 @@ import java.util.Set;
  * delta most agree on is the camera motion and movers (characters, particles) are outvoted. Fed by
  * the rewritten matrix, bind and draw calls; render thread only.
  *
- * <p>Matrices are column-major {@code double[16]} like OpenGL's.
+ * <p>Matrices are column-major {@code double[16]} like OpenGL's. The game makes thousands of these
+ * calls per frame and is limited by its CPU, so nothing is allocated per call.
  */
 final class SkGfxCamera {
     static final int MODELVIEW = 0x1700;
@@ -31,8 +30,10 @@ final class SkGfxCamera {
     }
 
     private int mode = MODELVIEW;
-    private double[] modelview = identity();
-    private final ArrayDeque<double[]> modelviewStack = new ArrayDeque<>();
+    private final double[] modelview = identity();
+    private final double[] operand = new double[16], scratch = new double[16];
+    private double[] stack = new double[32 * 16];
+    private int depth;
     private int arrayBuffer, elementBuffer, texture;
 
     /** l, r, b, t, near, far; null while the projection is orthographic. */
@@ -41,10 +42,62 @@ final class SkGfxCamera {
     private double[] frameFrustum;
     private boolean worldDone;
 
-    private Map<Long, double[]> current = new HashMap<>();
-    private Set<Long> currentDuplicates = new HashSet<>();
-    private Map<Long, double[]> previous = new HashMap<>();
-    private Set<Long> previousDuplicates = new HashSet<>();
+    /** One frame's draws: what each drew (the key) and its modelview. */
+    private static final class Draws {
+        private long[] keys = new long[512];
+        private double[] matrices = new double[512 * 16];
+        private boolean[] duplicate = new boolean[512];
+        private int count;
+
+        /** Open addressing: draw index + 1, 0 for free; at least twice as many slots as draws. */
+        private int[] table = new int[1024];
+
+        void clear() {
+            count = 0;
+            Arrays.fill(table, 0);
+        }
+
+        void add(long key, double[] matrix) {
+            int found = find(key);
+            if (found >= 0) {
+                duplicate[found] = true;
+                return;
+            }
+            if (count == keys.length) grow();
+            keys[count] = key;
+            duplicate[count] = false;
+            System.arraycopy(matrix, 0, matrices, count * 16, 16);
+            insert(key, ++count);
+        }
+
+        /** -1 for none. */
+        int find(long key) {
+            int mask = table.length - 1;
+            for (int slot = (int) (key ^ key >>> 32) & mask; ; slot = slot + 1 & mask) {
+                int entry = table[slot];
+                if (entry == 0) return -1;
+                if (keys[entry - 1] == key) return entry - 1;
+            }
+        }
+
+        private void insert(long key, int entry) {
+            int mask = table.length - 1;
+            int slot = (int) (key ^ key >>> 32) & mask;
+            while (table[slot] != 0) slot = slot + 1 & mask;
+            table[slot] = entry;
+        }
+
+        private void grow() {
+            keys = Arrays.copyOf(keys, count * 2);
+            matrices = Arrays.copyOf(matrices, count * 2 * 16);
+            duplicate = Arrays.copyOf(duplicate, count * 2);
+            table = new int[table.length * 2];
+            for (int i = 0; i < count; i++) insert(keys[i], i + 1);
+        }
+    }
+
+    private Draws current = new Draws(), previous = new Draws();
+    private double[] deltas = new double[512 * 16];
     private Estimate estimate = new Estimate(null, 0, 0, null);
 
     Estimate estimate() {
@@ -56,20 +109,24 @@ final class SkGfxCamera {
     }
 
     void loadIdentity() {
-        if (mode == MODELVIEW) modelview = identity();
+        if (mode != MODELVIEW) return;
+        Arrays.fill(modelview, 0);
+        modelview[0] = modelview[5] = modelview[10] = modelview[15] = 1;
     }
 
     void translate(double x, double y, double z) {
-        if (mode == MODELVIEW) modelview = multiply(modelview, translation(x, y, z));
+        if (mode != MODELVIEW) return;
+        double[] m = modelview;
+        for (int row = 0; row < 4; row++) m[12 + row] += m[row] * x + m[4 + row] * y + m[8 + row] * z;
     }
 
     void scale(double x, double y, double z) {
         if (mode != MODELVIEW) return;
-        double[] s = identity();
-        s[0] = x;
-        s[5] = y;
-        s[10] = z;
-        modelview = multiply(modelview, s);
+        for (int row = 0; row < 4; row++) {
+            modelview[row] *= x;
+            modelview[4 + row] *= y;
+            modelview[8 + row] *= z;
+        }
     }
 
     void rotate(double degrees, double x, double y, double z) {
@@ -80,7 +137,8 @@ final class SkGfxCamera {
         y /= n;
         z /= n;
         double c = Math.cos(Math.toRadians(degrees)), s = Math.sin(Math.toRadians(degrees)), k = 1 - c;
-        double[] r = identity();
+        double[] r = operand;
+        Arrays.fill(r, 0);
         r[0] = x * x * k + c;
         r[1] = y * x * k + z * s;
         r[2] = z * x * k - y * s;
@@ -90,24 +148,33 @@ final class SkGfxCamera {
         r[8] = x * z * k + y * s;
         r[9] = y * z * k - x * s;
         r[10] = z * z * k + c;
-        modelview = multiply(modelview, r);
+        r[15] = 1;
+        multiplyOperand();
     }
 
     void load(FloatBuffer m) {
-        if (mode == MODELVIEW) modelview = read(m);
+        if (mode == MODELVIEW) read(m, modelview);
     }
 
     void multiply(FloatBuffer m) {
-        if (mode == MODELVIEW) modelview = multiply(modelview, read(m));
+        if (mode != MODELVIEW) return;
+        read(m, operand);
+        multiplyOperand();
+    }
+
+    private void multiplyOperand() {
+        multiply(modelview, 0, operand, 0, scratch, 0);
+        System.arraycopy(scratch, 0, modelview, 0, 16);
     }
 
     void push() {
-        if (mode == MODELVIEW)
-            modelviewStack.push(modelview); // never mutated in place: every change builds a new array
+        if (mode != MODELVIEW) return;
+        if (depth * 16 == stack.length) stack = Arrays.copyOf(stack, stack.length * 2);
+        System.arraycopy(modelview, 0, stack, depth++ * 16, 16);
     }
 
     void pop() {
-        if (mode == MODELVIEW && !modelviewStack.isEmpty()) modelview = modelviewStack.pop();
+        if (mode == MODELVIEW && depth > 0) System.arraycopy(stack, --depth * 16, modelview, 0, 16);
     }
 
     void perspective(double l, double r, double b, double t, double n, double f) {
@@ -157,7 +224,7 @@ final class SkGfxCamera {
         key = mix(key, count);
         key = mix(key, type);
         key = mix(key, offset);
-        if (current.put(key, modelview) != null) currentDuplicates.add(key);
+        current.add(key, modelview);
     }
 
     private static long mix(long key, long v) {
@@ -170,14 +237,28 @@ final class SkGfxCamera {
     }
 
     void finishFrame() {
-        estimate = compute(previous, previousDuplicates, current, currentDuplicates, frameFrustum);
+        estimate = compute();
+        Draws reused = previous;
         previous = current;
-        previousDuplicates = currentDuplicates;
-        current = new HashMap<>();
-        currentDuplicates = new HashSet<>();
+        current = reused;
+        current.clear();
         frameFrustum = null;
         worldDone = false;
-        modelviewStack.clear();
+        depth = 0;
+    }
+
+    private Estimate compute() {
+        int pairs = 0;
+        for (int i = 0; i < current.count; i++) {
+            if (current.duplicate[i]) continue;
+            int before = previous.find(current.keys[i]);
+            if (before < 0 || previous.duplicate[before]) continue;
+            if (!affineInverse(previous.matrices, before * 16, operand)) continue;
+            if (pairs * 16 == deltas.length) deltas = Arrays.copyOf(deltas, deltas.length * 2);
+            multiply(current.matrices, i * 16, operand, 0, deltas, pairs * 16);
+            if (finite(deltas, pairs * 16)) pairs++; // a NaN matrix would agree with everything (see close)
+        }
+        return agree(deltas, pairs, frameFrustum);
     }
 
     static Estimate compute(
@@ -186,50 +267,50 @@ final class SkGfxCamera {
             Map<Long, double[]> b,
             Set<Long> bDuplicates,
             double[] frustum) {
-        java.util.List<double[]> deltas = new java.util.ArrayList<>();
-        for (Map.Entry<Long, double[]> e : b.entrySet()) {
-            long key = e.getKey();
-            double[] before = a.get(key);
-            if (before == null || aDuplicates.contains(key) || bDuplicates.contains(key)) continue;
-            double[] inverse = affineInverse(before);
-            if (inverse == null) continue;
-            double[] delta = multiply(e.getValue(), inverse);
-            if (finite(delta)) deltas.add(delta); // a NaN matrix would agree with everything (see close)
-        }
-        if (deltas.size() < MIN_PAIRS || frustum == null) return new Estimate(null, deltas.size(), 0, frustum);
-        double[] best = null;
-        int bestCount = 0;
-        int step = Math.max(1, deltas.size() / 256);
-        for (int i = 0; i < deltas.size(); i += step) {
-            int count = 0;
-            for (double[] d : deltas) if (close(deltas.get(i), d)) count++;
-            if (count > bestCount) {
-                bestCount = count;
-                best = deltas.get(i);
-            }
-        }
-        if (best == null || bestCount < MIN_PAIRS || bestCount < MIN_SHARE * deltas.size()) {
-            return new Estimate(null, deltas.size(), bestCount, frustum);
-        }
-        double[] mean = new double[16];
-        int n = 0;
-        for (double[] d : deltas) {
-            if (!close(best, d)) continue;
-            for (int i = 0; i < 16; i++) mean[i] += d[i];
-            n++;
-        }
-        for (int i = 0; i < 16; i++) mean[i] /= n;
-        return new Estimate(mean, deltas.size(), n, frustum);
+        SkGfxCamera camera = new SkGfxCamera();
+        a.forEach((key, m) -> camera.previous.add(key, m));
+        aDuplicates.forEach(key -> camera.previous.add(key, identity()));
+        b.forEach((key, m) -> camera.current.add(key, m));
+        bDuplicates.forEach(key -> camera.current.add(key, identity()));
+        camera.frameFrustum = frustum;
+        return camera.compute();
     }
 
-    private static boolean close(double[] x, double[] y) {
+    /** Enough to meet any cluster of {@link #MIN_SHARE}. */
+    private static final int CANDIDATES = 64;
+
+    private static Estimate agree(double[] deltas, int pairs, double[] frustum) {
+        if (pairs < MIN_PAIRS || frustum == null) return new Estimate(null, pairs, 0, frustum);
+        int best = -1, bestCount = 0;
+        int step = Math.max(1, pairs / CANDIDATES);
+        for (int i = 0; i < pairs && bestCount * 2 <= pairs; i += step) {
+            int count = 0;
+            for (int k = 0; k < pairs; k++) if (close(deltas, i * 16, k * 16)) count++;
+            if (count > bestCount) {
+                bestCount = count;
+                best = i;
+            }
+        }
+        if (bestCount < MIN_PAIRS || bestCount < MIN_SHARE * pairs) {
+            return new Estimate(null, pairs, bestCount, frustum);
+        }
+        double[] mean = new double[16];
+        for (int k = 0; k < pairs; k++) {
+            if (!close(deltas, best * 16, k * 16)) continue;
+            for (int i = 0; i < 16; i++) mean[i] += deltas[k * 16 + i];
+        }
+        for (int i = 0; i < 16; i++) mean[i] /= bestCount;
+        return new Estimate(mean, pairs, bestCount, frustum);
+    }
+
+    private static boolean close(double[] m, int x, int y) {
         // A NaN difference must be "not close": every ordered comparison with NaN is false.
-        for (int i = 0; i < 16; i++) if (!(Math.abs(x[i] - y[i]) <= CLUSTER_TOLERANCE)) return false;
+        for (int i = 0; i < 16; i++) if (!(Math.abs(m[x + i] - m[y + i]) <= CLUSTER_TOLERANCE)) return false;
         return true;
     }
 
-    private static boolean finite(double[] m) {
-        for (double v : m) if (!Double.isFinite(v)) return false;
+    private static boolean finite(double[] m, int at) {
+        for (int i = 0; i < 16; i++) if (!Double.isFinite(m[at + i])) return false;
         return true;
     }
 
@@ -245,30 +326,40 @@ final class SkGfxCamera {
         return t;
     }
 
-    private static double[] read(FloatBuffer m) {
-        double[] out = new double[16];
-        for (int i = 0; i < 16; i++) out[i] = m.get(m.position() + i);
-        return out;
+    private static void read(FloatBuffer m, double[] out) {
+        int p = m.position();
+        for (int i = 0; i < 16; i++) out[i] = m.get(p + i);
     }
 
     static double[] multiply(double[] a, double[] b) {
         double[] r = new double[16];
-        for (int col = 0; col < 4; col++) {
+        multiply(a, 0, b, 0, r, 0);
+        return r;
+    }
+
+    /** {@code r} must not overlap the factors. */
+    private static void multiply(double[] a, int ao, double[] b, int bo, double[] r, int ro) {
+        for (int col = 0; col < 16; col += 4) {
+            double x = b[bo + col], y = b[bo + col + 1], z = b[bo + col + 2], w = b[bo + col + 3];
             for (int row = 0; row < 4; row++) {
-                double sum = 0;
-                for (int k = 0; k < 4; k++) sum += a[k * 4 + row] * b[col * 4 + k];
-                r[col * 4 + row] = sum;
+                r[ro + col + row] = a[ao + row] * x + a[ao + 4 + row] * y + a[ao + 8 + row] * z + a[ao + 12 + row] * w;
             }
         }
-        return r;
     }
 
     /** Null when singular. */
     static double[] affineInverse(double[] m) {
-        double a = m[0], b = m[4], c = m[8], d = m[1], e = m[5], f = m[9], g = m[2], h = m[6], i = m[10];
+        double[] r = new double[16];
+        return affineInverse(m, 0, r) ? r : null;
+    }
+
+    private static boolean affineInverse(double[] m, int o, double[] r) {
+        double a = m[o], b = m[o + 4], c = m[o + 8], d = m[o + 1], e = m[o + 5], f = m[o + 9];
+        double g = m[o + 2], h = m[o + 6], i = m[o + 10];
         double det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-        if (!(Math.abs(det) >= 1e-12)) return null; // also rejects NaN
-        double[] r = identity();
+        if (!(Math.abs(det) >= 1e-12)) return false; // also rejects NaN
+        r[3] = r[7] = r[11] = 0;
+        r[15] = 1;
         r[0] = (e * i - f * h) / det;
         r[4] = -(b * i - c * h) / det;
         r[8] = (b * f - c * e) / det;
@@ -278,11 +369,11 @@ final class SkGfxCamera {
         r[2] = (d * h - e * g) / det;
         r[6] = -(a * h - b * g) / det;
         r[10] = (a * e - b * d) / det;
-        double tx = m[12], ty = m[13], tz = m[14];
+        double tx = m[o + 12], ty = m[o + 13], tz = m[o + 14];
         r[12] = -(r[0] * tx + r[4] * ty + r[8] * tz);
         r[13] = -(r[1] * tx + r[5] * ty + r[9] * tz);
         r[14] = -(r[2] * tx + r[6] * ty + r[10] * tz);
-        return r;
+        return true;
     }
 
     /**

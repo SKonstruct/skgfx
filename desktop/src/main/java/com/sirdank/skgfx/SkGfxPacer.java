@@ -5,18 +5,30 @@ import org.lwjgl.glfw.GLFW;
 import org.lwjgl.glfw.GLFWVidMode;
 
 /**
- * Frame timing for frame generation: measures the game's frame interval, decides per frame whether
- * a generated frame fits without halving the real frame rate, and waits for the midpoint. Also the
- * -Dskgfx.stats baseline. Render thread only.
+ * Frame timing for frame generation: measures the game's frame interval, decides per frame which
+ * phases to show and when each is due, and how long the swap may hold the game for that (see {@link
+ * #hold}). Also the -Dskgfx.stats baseline. Render thread only.
  */
 final class SkGfxPacer {
     private static final long HITCH_NANOS = 100_000_000L;
     private static final long SLOW_FRAME_NANOS = 40_000_000L;
 
+    /** Presenting costs the game no time then, so generating pays off for longer. */
+    private static final long SLOW_FRAME_ASYNC_NANOS = 66_000_000L;
+
+    /**
+     * Below this many frames per real frame, adaptive generation would swap nearly every real frame
+     * for a generated one to gain a few.
+     */
+    private static final double MIN_ADAPTIVE = 1.2;
+
     /** Cap on the gap between frames of one burst, whatever the interval says. */
     private static final long MAX_SPACING_NANOS = 14_000_000L;
 
     private static final double MAX_MULTIPLIER = 6.0;
+
+    /** Adaptive mode stops at three generated frames per real one: further apart they are guesses. */
+    static final int MAX_ADAPTIVE = 4;
 
     /** Fixed mode: frames per real frame (1.1 to 3 usual, up to 6 by property). */
     static final double MULTIPLIER = clamp(doubleProperty("skgfx.fg.multiplier", 2.0), 1.1, MAX_MULTIPLIER);
@@ -57,10 +69,10 @@ final class SkGfxPacer {
     private double hookSum, outsideSum;
     private double interval;
 
-    /**
-     * Shortest recent game frame interval (creeps up to follow heavier scenes), and the wait scale.
-     */
-    private double bestInterval, waitScale = 1.0;
+    private final Governor governor = new Governor();
+
+    /** The most frames shown for the last real one; 0 without generation. */
+    private int burst;
 
     private final SkGfxSchedule schedule = new SkGfxSchedule();
     private long spacing;
@@ -78,7 +90,12 @@ final class SkGfxPacer {
         boolean ok = false;
         hookStart = segStart = now;
         if (lastEnd != 0) outsideSum += now - lastEnd;
-        if (lastFrame != 0) ok = frameTime(now - lastFrame);
+        if (lastFrame != 0) {
+            ok = frameTime(now - lastFrame);
+            if (ok) learnHold(now - lastFrame);
+            if (now - lastFrame <= HITCH_NANOS) govern(now - lastFrame, burst, !SkGfxHook.asyncPresent());
+        }
+        burst = 0;
         lastFrame = now;
         frames++;
         counterFrames++;
@@ -90,7 +107,7 @@ final class SkGfxPacer {
         // Below ~25 fps generating makes things worse and a wait costs real frame rate: stop until the
         // game recovers
         // (its interval drops back by itself without our waits).
-        if (ok && interval > SLOW_FRAME_NANOS) {
+        if (ok && interval > (SkGfxHook.asyncPresent() ? SLOW_FRAME_ASYNC_NANOS : SLOW_FRAME_NANOS)) {
             skippedRate++;
             ok = false;
         }
@@ -114,19 +131,145 @@ final class SkGfxPacer {
             regimeFrames = tooLong ? 0 : regimeFrames + 1;
             if (regimeFrames >= REGIME_FRAMES) {
                 interval = dt;
-                bestInterval = dt;
                 regimeFrames = 0;
             }
             return false;
         }
         regimeFrames = 0;
         interval = interval == 0 ? dt : interval * 0.9 + dt * 0.1;
-        // Our waits must never cost real frame rate: if the interval grows past the best seen, they
-        // shrink until it is back.
-        bestInterval = bestInterval == 0 ? interval : Math.min(bestInterval * 1.0005, interval);
-        if (interval > bestInterval * 1.04) waitScale = Math.max(0.15, waitScale * 0.92);
-        else waitScale = Math.min(1.0, waitScale * 1.004);
         return true;
+    }
+
+    /**
+     * Keeps generation from costing real frames. What it costs is only visible against the game
+     * without it, so a few frames without it are measured first, and again whenever frames get longer
+     * or uneven with it: the scene may have become heavier, or generation is to blame (CPU time for
+     * each frame presented, a full GPU, a driver that then queues frames in bunches). Then fewer
+     * frames are generated, down to none, and more tried again after a pause that doubles.
+     */
+    static final class Governor {
+        static final int OFF_FRAMES = 24, ON_FRAMES = 48;
+
+        /** Frames that still feel the change before them. */
+        static final int SETTLE_FRAMES = 8;
+
+        /** The same after uneven ones: a driver works off what it queued. */
+        private static final int RECOVER_FRAMES = 24;
+
+        /** How much longer real frames may get. */
+        static final double TOLERANCE = 1.05;
+
+        /** Frames twice as long as usual among {@link #ON_FRAMES}: a stray hitch or two is not ours. */
+        private static final int MAX_LONG = 4;
+
+        static final long PAUSE_NANOS = 10_000_000_000L, MAX_PAUSE_NANOS = 120_000_000_000L;
+
+        private static final int MOST = ADAPTIVE ? MAX_ADAPTIVE : (int) Math.ceil(MULTIPLIER);
+
+        private final double[] on = new double[ON_FRAMES], off = new double[OFF_FRAMES];
+        private int onCount, offCount, settle = SETTLE_FRAMES, idle;
+        private double base;
+        private boolean measuring = true;
+        private int allowed = MOST, used;
+        private long sinceMeasured, sinceChange, pause = PAUSE_NANOS / 2; // doubled by the first failure
+
+        /** The most frames to show per real frame now; 1 for no generation. */
+        int limit() {
+            return measuring ? 1 : allowed;
+        }
+
+        /** Nanoseconds; 0 before the first measurement. */
+        double base() {
+            return base;
+        }
+
+        /** {@code burst}: the most frames shown per real one lately, 0 without generation. */
+        void frame(long dt, int burst) {
+            sinceChange += dt;
+            sinceMeasured += dt;
+            idle = burst > 0 ? 0 : idle + 1;
+            if (burst > 0) used = burst;
+            if (measuring || idle > SETTLE_FRAMES) without(dt);
+            else with(dt);
+            if (!measuring && allowed < MOST && sinceChange >= pause) {
+                allowed++;
+                sinceChange = 0;
+                onCount = 0;
+            }
+        }
+
+        private void without(long dt) {
+            if (settle > 0) {
+                settle--;
+                return;
+            }
+            off[offCount++] = dt;
+            if (offCount < OFF_FRAMES) return;
+            offCount = 0;
+            base = mean(off, OFF_FRAMES);
+            if (!measuring) {
+                onCount = 0;
+                return;
+            }
+            measuring = false;
+            sinceMeasured = 0;
+            if (onCount == 0) return;
+            double longer = mean(on, onCount) - base, budget = base * (TOLERANCE - 1);
+            boolean uneven = longFrames(on, onCount, base) > MAX_LONG;
+            // Uneven without generation too: a loading screen, not a verdict.
+            if (longFrames(off, OFF_FRAMES, base) <= 1 && (uneven || longer > budget)) {
+                int least = Math.min(allowed, used) - 1;
+                // Each frame shown costs about the same: straight to what fits, or trying costs more.
+                allowed = uneven ? 1 : Math.max(1, Math.min(least, 1 + (int) (budget * least / longer)));
+                // Trying again shows: much worse where it makes frames uneven than where it costs a few.
+                if (sinceChange < MAX_PAUSE_NANOS) pause = Math.min(pause * (uneven ? 4 : 2), MAX_PAUSE_NANOS);
+                else pause = PAUSE_NANOS;
+                sinceChange = 0;
+            }
+            onCount = 0;
+        }
+
+        private void with(long dt) {
+            on[onCount++] = dt;
+            boolean uneven = longFrames(on, onCount, base) > MAX_LONG;
+            if (!uneven && onCount < ON_FRAMES) return;
+            double mean = mean(on, onCount);
+            if (uneven || mean > base * TOLERANCE) {
+                measure(uneven ? RECOVER_FRAMES : SETTLE_FRAMES); // the window is kept for the comparison
+            } else {
+                base = Math.min(base, mean);
+                onCount = 0;
+            }
+        }
+
+        private void measure(int settle) {
+            measuring = true;
+            this.settle = settle;
+            offCount = 0;
+        }
+
+        /** Seldom: it interrupts generation. */
+        void measureAgain() {
+            if (measuring || sinceMeasured < PAUSE_NANOS) return;
+            onCount = 0;
+            measure(SETTLE_FRAMES);
+        }
+
+        private static int longFrames(double[] times, int count, double base) {
+            int longer = 0;
+            for (int i = 0; i < count; i++) if (times[i] > 2 * base) longer++;
+            return longer;
+        }
+
+        /** Without the longest one in {@link #OFF_FRAMES}. */
+        private static double mean(double[] times, int count) {
+            double[] sorted = java.util.Arrays.copyOf(times, count);
+            java.util.Arrays.sort(sorted);
+            int kept = count - count / OFF_FRAMES;
+            double sum = 0;
+            for (int i = 0; i < kept; i++) sum += sorted[i];
+            return sum / kept;
+        }
     }
 
     /** The refresh rate is looked up again next frame. */
@@ -197,31 +340,190 @@ final class SkGfxPacer {
     }
 
     /**
-     * Weights of the current frame in (0, 1], the last 1.0 when the real frame is on the output grid;
-     * empty when generation is not wanted or possible.
+     * Weights of the current frame in (0, 1], the last always 1.0, the real frame: it is never left
+     * out for a generated one. Empty when generation is not wanted or possible.
      */
     double[] plan(boolean allowed) {
-        if (!allowed || interval <= 0) {
-            schedule.reset();
-            return NONE;
-        }
-        double fps = 1e9 / interval;
-        double m;
-        if (ADAPTIVE) {
-            double target = TARGET > 0 ? TARGET : (refreshRate > 0 ? refreshRate : 60);
-            m = target / fps;
-        } else {
-            m = MULTIPLIER;
-            if (refreshRate > 0) m = Math.min(m, refreshRate / fps);
-        }
-        m = Math.min(m, MAX_MULTIPLIER);
-        if (m < 1.05) {
-            schedule.reset();
-            return NONE;
-        }
-        spacing = Math.min(MAX_SPACING_NANOS, (long) (waitScale * interval / m));
-        return schedule.outputs(m);
+        if (!allowed || interval <= 0) return stop();
+        double m = multiplier(1e9 / interval, refreshRate, governor.limit());
+        if (m == 0) return stop();
+        burst = (int) Math.ceil(m);
+        spacing = spacing(burst);
+        lead = 1.0 / burst;
+        return phases(m);
     }
+
+    /**
+     * Waiting in the swap ({@link #waitSpacing}) makes the interval longer, so the spacing comes from
+     * the game's interval without generation, or the waits would feed on themselves.
+     */
+    long spacing(int burst) {
+        return Math.min(MAX_SPACING_NANOS, (long) (waitScale * governor.base() / burst));
+    }
+
+    /** What part of the spacing the game has time for. */
+    private double waitScale = 1.0;
+
+    private static final double MIN_WAIT_SCALE = 0.5;
+
+    /**
+     * Shorter waits before the governor would take frames away. When that does not help, the scene
+     * became a little heavier: measured again.
+     */
+    void learnWait() {
+        if (interval <= governor.base() * 1.02) waitScale = Math.min(1.0, waitScale * 1.004);
+        else if (waitScale > MIN_WAIT_SCALE) waitScale = Math.max(MIN_WAIT_SCALE, waitScale * 0.98);
+        else governor.measureAgain();
+    }
+
+    /** A real frame that took {@code dt}, and was followed by up to {@code burst} frames. */
+    void govern(long dt, int burst, boolean waits) {
+        governor.frame(dt, burst);
+        if (burst > 1 && waits) learnWait();
+    }
+
+    int limit() {
+        return governor.limit();
+    }
+
+    private double[] stop() {
+        owed = 0;
+        return NONE;
+    }
+
+    /** Frames to show per real frame, 0 for no generation. */
+    private static double multiplier(double fps, int refreshRate, int limit) {
+        return ADAPTIVE
+                ? multiplier(
+                        (TARGET > 0 ? TARGET : refreshRate > 0 ? refreshRate : 60) / fps, MAX_ADAPTIVE, limit, true)
+                : multiplier(
+                        refreshRate > 0 ? Math.min(MULTIPLIER, refreshRate / fps) : MULTIPLIER,
+                        MAX_MULTIPLIER,
+                        limit,
+                        false);
+    }
+
+    static double multiplier(double wanted, double most, int limit, boolean adaptive) {
+        double m = Math.min(wanted, Math.min(most, limit));
+        // Measuring noise must not cost a whole multiplier its even rhythm.
+        double whole = Math.rint(m);
+        if (whole >= 2 && Math.abs(m - whole) < 0.04 * whole) m = whole;
+        return m < (adaptive ? MIN_ADAPTIVE : 1.05) ? 0 : m;
+    }
+
+    /** What a fractional multiplier still has to show: 1.5 gives one and two frames in turn. */
+    private double owed;
+
+    double[] phases(double m) {
+        if (m == Math.rint(m)) owed = 0;
+        owed += m;
+        int count = (int) Math.floor(owed + 1e-9);
+        owed -= count;
+        schedule.reset();
+        return schedule.outputs(count);
+    }
+
+    /**
+     * How far (in frame intervals) the picture runs ahead of its phase: as far as the first frame of
+     * the longest burst allows, and the same for every frame, or the motion would stutter.
+     */
+    private double lead;
+
+    /** When the frame at this phase belongs on the screen: equal steps in phase, equal steps in time. */
+    long due(double phase) {
+        return lastFrame + (long) (Math.max(0, phase - lead) * interval);
+    }
+
+    /**
+     * How long after its swap the game may be held to present on time. Frames are presented from the
+     * game's own GL calls ({@link SkGfxHook#pump}), which costs it nothing; but a game that sleeps to
+     * cap its frame rate makes none while it sleeps, and there waiting here is free. So the hold grows
+     * while frames come late and shrinks as soon as it makes frames longer.
+     */
+    private long hold, held;
+
+    private double freeInterval;
+    private int late, holdPause, holdPauseLength = 120, sinceProbe;
+
+    /** Over the held frames since the last decision: the time held, and how much longer they were. */
+    private double heldSum, extraSum;
+
+    private int heldFrames;
+
+    /** How often a frame is not held, to see what the game does by itself. */
+    private static final int PROBE_FRAMES = 32;
+
+    /** Held frames that decide together: a single one says little, frame times vary by more than the hold. */
+    private static final int HOLD_FRAMES = 12;
+
+    /** A game that sleeps absorbs the hold, any other gets longer by all of it. */
+    private static final double HOLD_COST = 0.25;
+
+    private void learnHold(long dt) {
+        learnHold(dt, held);
+        held = 0;
+    }
+
+    void learnHold(long dt, long held) {
+        if (held > 0) {
+            heldSum += held;
+            extraSum += dt - freeInterval;
+            heldFrames++;
+        } else {
+            double weight = freeInterval == 0 ? 1 : hold > 0 ? 0.3 : 0.2; // probes are few
+            freeInterval += (dt - freeInterval) * weight;
+        }
+        if (holdPause > 0) holdPause--;
+        boolean decide = heldFrames >= HOLD_FRAMES;
+        if (decide && extraSum > heldSum * HOLD_COST) {
+            // A game that sleeps has some slack: keep what fits it. One that never sleeps ends at none.
+            hold -= (long) Math.max(interval / 8, hold / 3.0);
+            if (hold < interval / 16) hold = 0;
+            holdPause = holdPauseLength;
+            holdPauseLength = Math.min(holdPauseLength * 2, 7200);
+        } else if (late > 0 && holdPause == 0 && freeInterval > 0 && (decide || heldFrames == 0)) {
+            hold = Math.min(hold + (long) (interval / 8), (long) interval);
+        }
+        if (decide || hold == 0) {
+            heldSum = extraSum = 0;
+            heldFrames = 0;
+        }
+        if (heldFrames == 0) late = 0;
+        sinceProbe++;
+    }
+
+    long hold() {
+        return hold;
+    }
+
+    /** The latest moment to wait for at this swap; before {@code now} for none. */
+    long holdLimit() {
+        if (hold == 0 || NO_WAIT) return 0;
+        if (sinceProbe >= PROBE_FRAMES) {
+            sinceProbe = 0;
+            return 0;
+        }
+        return lastFrame + hold;
+    }
+
+    void waitUntilDue(long due) {
+        long start = System.nanoTime();
+        waitUntil(due);
+        held += Math.max(0, System.nanoTime() - start);
+    }
+
+    /** A queued frame reached the screen, or ({@code shown} false) never did. */
+    void presented(long due, boolean shown, boolean real) {
+        long off = System.nanoTime() - due;
+        if (off > Math.max(1_500_000L, spacing / 4) || !shown) late++;
+        offSum += Math.abs(off);
+        offCount++;
+        if (!shown) dropped++;
+        if (!shown && real) droppedReal++;
+    }
+
+    private double offSum;
+    private int offCount, dropped, droppedReal;
 
     private static final double[] NONE = new double[0];
 
@@ -292,6 +594,7 @@ final class SkGfxPacer {
         java.util.Arrays.fill(gpuCount, 0);
         hookSum = outsideSum = 0;
         reportStart = now;
+        offSum = offCount = dropped = droppedReal = 0;
         frames = generated = skippedRate = skippedHitch = swaps = presents = 0;
         sum = sumSq = max = 0;
         min = Double.MAX_VALUE;
@@ -315,13 +618,18 @@ final class SkGfxPacer {
                 sd,
                 refreshRate);
         System.err.printf(
-                "[skgfx] sleep overshoot %.2f ms, spin margin %.2f ms, wait scale %.2f, %s%n",
+                "[skgfx] sleep overshoot %.2f ms, spin margin %.2f ms, at most %d per real frame, %s%n",
                 overshoot() / 1e6,
                 spinMargin(overshoot()) / 1e6,
-                waitScale,
+                governor.limit(),
                 ADAPTIVE
                         ? "adaptive target " + (TARGET > 0 ? TARGET : refreshRate) + " fps"
                         : "fixed " + MULTIPLIER + "x");
+        if (offCount > 0) {
+            System.err.printf(
+                    "[skgfx] presented between swaps: %d, %.2f ms off on average, dropped %d (real %d), hold %.2f ms%n",
+                    offCount - dropped, offSum / offCount / 1e6, dropped, droppedReal, hold / 1e6);
+        }
         StringBuilder sb = new StringBuilder("[skgfx] per game frame ms: outside hook ")
                 .append(String.format("%.2f", outsideSum / frames / 1e6))
                 .append(", in hook ")

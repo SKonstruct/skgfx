@@ -32,6 +32,18 @@ public final class SkGfxHook {
      */
     private static final int MIN_WORLD_DRAWS = 20;
 
+    /**
+     * Frames after the first are presented from the game's own GL calls while it works on its next
+     * frame; off, the swap waits between them and the game with it.
+     */
+    private static volatile boolean asyncPresent = FRAME_GEN
+            && SkGfxPacer.SWAP_INTERVAL_0 // a swap that waits for the screen would hold the game mid-frame
+            && !"false".equalsIgnoreCase(System.getProperty("skgfx.fg.async"));
+
+    static boolean asyncPresent() {
+        return asyncPresent;
+    }
+
     static final boolean STATS = FRAME_GEN || Boolean.getBoolean("skgfx.stats");
     static final boolean COUNTER = !"false".equalsIgnoreCase(System.getProperty("skgfx.counter"));
 
@@ -95,6 +107,109 @@ public final class SkGfxHook {
         return GPU_TIME;
     }
 
+    // Finished frames waiting for their moment: queue[next] to queue[count - 1], due at queueDue.
+    private static int queueCount, queueNext;
+    private static long[] queueDue = new long[0];
+    private static boolean[] queueGenerated = new boolean[0];
+    private static long queueWindow;
+
+    /**
+     * Presents a queued frame that is due. Called before the game's texture binds and draws: often
+     * enough, and never inside a glBegin.
+     */
+    static void pump() {
+        if (queueNext >= queueCount || System.nanoTime() < queueDue[queueNext]) return;
+        if (Thread.currentThread() != renderThread) return;
+        try {
+            // Our quad would be recorded into the game's display list.
+            if (GL11.glGetInteger(GL11.GL_LIST_INDEX) != 0) return;
+            long now = System.nanoTime();
+            while (queueNext + 1 < queueCount && queueDue[queueNext + 1] <= now) dropQueued();
+            presentQueued();
+        } catch (Throwable t) {
+            asyncFailed(t);
+        }
+    }
+
+    private static void dropQueued() {
+        int index = queueNext++;
+        pacer.presented(queueDue[index], false, !queueGenerated[index]);
+    }
+
+    private static void presentQueued() {
+        int index = queueNext++;
+        pipeline.present(index, PRESENT_SWAP);
+        pacer.swapped();
+        pacer.presented(queueDue[index], true, !queueGenerated[index]);
+        if (queueGenerated[index]) pacer.generatedFrame();
+    }
+
+    private static final Runnable PRESENT_SWAP = () -> GLFW.glfwSwapBuffers(queueWindow);
+
+    private static void clearQueue() {
+        queueCount = queueNext = 0;
+    }
+
+    /** Generation goes on with waits in the swap. */
+    private static void asyncFailed(Throwable t) {
+        System.err.println("[skgfx] presenting between swaps stopped after error: " + t);
+        asyncPresent = false;
+        clearQueue();
+    }
+
+    private static void queue(long window, float phase, SkGfxCamera.Estimate camera) {
+        if (queueCount == queueDue.length) {
+            queueDue = java.util.Arrays.copyOf(queueDue, queueCount + 2);
+            queueGenerated = java.util.Arrays.copyOf(queueGenerated, queueCount + 2);
+        }
+        boolean real = phase >= 0.9999f;
+        pipeline.queue(queueCount, real && DEBUG_HOLD ? 0.5f : real ? 1f : phase, camera);
+        queueDue[queueCount] = pacer.due(phase);
+        queueGenerated[queueCount] = !real;
+        queueWindow = window;
+        queueCount++;
+    }
+
+    /**
+     * What the last frame left over ends with its real frame, which is shown even when the new frame
+     * starts at once, in place of that one's first generated picture; only a newer real frame
+     * replaces it.
+     */
+    static boolean showsLeftover(boolean startsNow, double[] phases) {
+        return !startsNow || (phases.length > 0 && phases[0] < 0.9999);
+    }
+
+    /** True when a left over frame was shown just now. */
+    private static boolean finishQueue(boolean startsNow, double[] phases) {
+        boolean shown = false;
+        try {
+            while (queueNext < queueCount) {
+                if (queueNext + 1 < queueCount || !showsLeftover(startsNow, phases)) dropQueued();
+                else {
+                    presentQueued();
+                    shown = true;
+                }
+            }
+        } catch (Throwable t) {
+            asyncFailed(t);
+        }
+        clearQueue();
+        return shown;
+    }
+
+    /** Presents what is due within the time the game may be held for. */
+    private static void holdForQueue() {
+        long limit = pacer.holdLimit();
+        try {
+            while (queueNext < queueCount && queueDue[queueNext] <= limit) {
+                pacer.waitUntilDue(queueDue[queueNext]);
+                presentQueued();
+            }
+        } catch (Throwable t) {
+            asyncFailed(t);
+        }
+    }
+
     private static void timed(SkGfxPacer p, int index, Runnable pass) {
         if (!GPU_TIME) {
             pass.run();
@@ -135,6 +250,7 @@ public final class SkGfxHook {
         // A resize with the HUD open drops the layer and the answer to "was this a HUD frame": ask
         // first.
         boolean hudBefore = pipeline != null && pipeline.inUi();
+        boolean shows = true; // whether the swap below has a new picture
         if (active) {
             try {
                 if (pipeline == null) pipeline = new SkGfxPipeline();
@@ -143,17 +259,36 @@ public final class SkGfxHook {
                     double[] phases = FRAME_GEN && p != null && pipeline.canBlend() && SkGfxPipeline.blitAvailable()
                             ? p.plan(mayGenerate)
                             : NO_PHASES;
+                    boolean async = asyncPresent && phases.length > 0;
+                    if (async) shows = p.due(phases[0]) <= System.nanoTime() + 300_000L;
+                    boolean replaced = finishQueue(shows, phases) && shows;
+                    async &= asyncPresent;
+                    shows = !async || (shows && !replaced);
                     pipeline.setOverlay(counter, generating(phases));
-                    pipeline.flowFrame(phases.length > 0);
-                    if (phases.length > 0) {
+                    pipeline.flowFrame(generating(phases), camera);
+                    if (phases.length > 0 && SkGfxPacer.SWAP_INTERVAL_0 && !swapIntervalForced) {
+                        swapIntervalForced = true;
+                        GLFW.glfwSwapInterval(0);
+                    }
+                    if (async) {
+                        for (int i = replaced ? 1 : 0; i < phases.length; i++) {
+                            final float phase = (float) phases[i];
+                            final SkGfxCamera.Estimate estimate = camera;
+                            if (i > 0 || !shows)
+                                timed(p, phase < 0.9999f ? 0 : 1, () -> queue(window, phase, estimate));
+                            else if (phase >= 0.9999f)
+                                timed(p, 1, () -> pipeline.draw(DEBUG_HOLD ? 0.5f : 1f, estimate));
+                            else {
+                                timed(p, 0, () -> pipeline.draw(phase, estimate));
+                                p.generatedFrame();
+                            }
+                        }
+                        pipeline.storeHistory();
+                    } else if (phases.length > 0) {
                         // Each frame is the scene at its phase between the previous and this real frame (1.0 =
                         // this one); the last is shown
                         // by the swap below. The previous frame stays in history until every generated frame is
                         // drawn.
-                        if (SkGfxPacer.SWAP_INTERVAL_0 && !swapIntervalForced) {
-                            swapIntervalForced = true;
-                            GLFW.glfwSwapInterval(0);
-                        }
                         for (int i = 0; i < phases.length; i++) {
                             final float phase = (float) phases[i];
                             final boolean realFrame = phase >= 0.9999f;
@@ -185,6 +320,9 @@ public final class SkGfxHook {
                         if (FRAME_GEN) pipeline.storeHistory();
                         if (p != null) p.segment(0);
                     }
+                } else {
+                    clearQueue(); // its pictures went with the old targets
+                    shows = !pipeline.resized();
                 }
             } catch (Throwable t) {
                 disable(t);
@@ -193,10 +331,16 @@ public final class SkGfxHook {
         if (p != null) p.segment(0);
         // No offscreen pipeline: the game drew into the window, so the counter goes on top.
         if (!active && counter != null) drawCounterOnWindow(window, counter);
-        GLFW.glfwSwapBuffers(window);
-        if (p != null) {
-            p.segment(5);
-            p.swapped();
+        if (shows) {
+            GLFW.glfwSwapBuffers(window);
+            if (p != null) {
+                p.segment(5);
+                p.swapped();
+            }
+        }
+        if (active && queueCount > 0) {
+            holdForQueue();
+            p.segment(3);
         }
         if (active) {
             try {
@@ -209,6 +353,8 @@ public final class SkGfxHook {
             }
         }
         worldDraws = 0;
+        UP.finishFrame();
+        LIGHTS.finishFrame();
         if (p != null) {
             p.segment(6);
             p.endFrame();
@@ -227,6 +373,7 @@ public final class SkGfxHook {
         if (isNewWindow(lastWindow, window) && pipeline != null) {
             System.err.println("[skgfx] the game's window was recreated: building the offscreen target again");
             pipeline = null;
+            clearQueue();
             SkGfxPipeline.forgetContext();
             swapIntervalForced = false;
             blendSeparate = null;
@@ -460,6 +607,7 @@ public final class SkGfxHook {
     }
 
     public static void rotatef(float angle, float x, float y, float z) {
+        if (FX && !projectionMode && depthTest) UP.rotated(angle, x, y, z);
         if (cameraOn) {
             try {
                 CAMERA.rotate(angle, x, y, z);
@@ -511,6 +659,7 @@ public final class SkGfxHook {
     }
 
     public static void bindTexture(int target, int texture) {
+        pump();
         if (cameraOn) {
             try {
                 CAMERA.bindTexture(texture);
@@ -534,7 +683,12 @@ public final class SkGfxHook {
     }
 
     public static void drawRangeElements(int mode, int start, int end, int count, int type, long offset) {
-        if (depthTest) worldDraws++;
+        pump();
+        if (depthTest) {
+            worldDraws++;
+            if (frustumNow != null) worldFrustum = frustumNow;
+            if (onDefaultFramebuffer && !inUi()) LIGHTS.drawn();
+        }
         if (cameraOn) {
             try {
                 CAMERA.draw(mode, start, end, count, type, offset);
@@ -558,19 +712,23 @@ public final class SkGfxHook {
 
     public static void enable(int cap) {
         if (cap == GL11.GL_DEPTH_TEST) depthTest = true;
+        else LIGHTS.enabled(cap, true);
         GL11.glEnable(cap);
     }
 
     public static void disable(int cap) {
         if (cap == GL11.GL_DEPTH_TEST) depthTest = false;
+        else LIGHTS.enabled(cap, false);
         GL11.glDisable(cap);
     }
 
     /** Counts depth-tested draws, i.e. 3D world geometry. */
     public static void beforeDraw() {
+        pump();
         if (depthTest) {
             worldDraws++;
             if (frustumNow != null) worldFrustum = frustumNow;
+            if (onDefaultFramebuffer && !inUi()) LIGHTS.drawn();
         }
     }
 
@@ -602,6 +760,40 @@ public final class SkGfxHook {
             near * (m8 - 1.0) / m0, near * (m8 + 1.0) / m0, near * (m9 - 1.0) / m5, near * (m9 + 1.0) / m5, near, far
         };
         return SkGfxCamera.validFrustum(frustum[0], frustum[1], frustum[2], frustum[3], near, far) ? frustum : null;
+    }
+
+    /** Which way is up in eye space, as most of the world's objects have it. */
+    private static final SkGfxUp UP = new SkGfxUp();
+
+    private static final SkGfxLights LIGHTS = new SkGfxLights();
+
+    static SkGfxLights lights() {
+        return LIGHTS;
+    }
+
+    public static void lightfv(int light, int name, java.nio.FloatBuffer value) {
+        GL11.glLightfv(light, name, value);
+        LIGHTS.set(light, name, value);
+    }
+
+    public static void lightf(int light, int name, float value) {
+        GL11.glLightf(light, name, value);
+        LIGHTS.falloff(light, name, value);
+    }
+
+    static double[] worldUp() {
+        return UP.direction();
+    }
+
+    /**
+     * The solid world is drawn writing depth, then what floats over it without: the first switch off
+     * is the moment to keep a picture of the solid world alone.
+     */
+    public static void depthMask(boolean write) {
+        if (!write && active && onDefaultFramebuffer && depthTest && worldDraws >= MIN_WORLD_DRAWS && !inUi()) {
+            if (pipeline != null) pipeline.solidDone();
+        }
+        GL11.glDepthMask(write);
     }
 
     /** Of the last perspective projection a depth-tested draw used, or null. */
@@ -712,6 +904,7 @@ public final class SkGfxHook {
         boolean hud = inUi();
         active = false;
         cameraOn = false;
+        clearQueue();
         System.err.println("[skgfx] disabled after error: " + t);
         t.printStackTrace();
         try {

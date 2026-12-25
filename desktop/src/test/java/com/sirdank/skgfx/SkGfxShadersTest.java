@@ -30,19 +30,26 @@ class SkGfxShadersTest {
 
     @Test
     void everyFxShaderCompiles() throws Exception {
+        for (int tier = 0; tier < SkGfxFxShaders.TIERS.length; tier++) compile(SkGfxFx.sources(tier), "tier " + tier);
+    }
+
+    @Test
+    void everyFlowShaderCompiles() throws Exception {
+        compile(SkGfxFlow.sources(), "frame generation");
+    }
+
+    private static void compile(Map<String, String> sources, String set) throws Exception {
         assumeTrue(available(), "glslangValidator is not installed");
         Path dir = Files.createTempDirectory("skgfx-shaders");
         try {
-            for (int samples : new int[] {8, 12, 20}) {
-                for (Map.Entry<String, String> shader : SkGfxFx.sources(samples).entrySet()) {
-                    Path file = dir.resolve(shader.getKey() + "-" + samples + ".frag");
-                    Files.writeString(file, shader.getValue());
-                    Process p = new ProcessBuilder("glslangValidator", file.toString())
-                            .redirectErrorStream(true)
-                            .start();
-                    String out = new String(p.getInputStream().readAllBytes());
-                    assertEquals(0, p.waitFor(), shader.getKey() + " (" + samples + " samples): " + out);
-                }
+            for (Map.Entry<String, String> shader : sources.entrySet()) {
+                Path file = dir.resolve(shader.getKey() + ".frag");
+                Files.writeString(file, shader.getValue());
+                Process p = new ProcessBuilder("glslangValidator", file.toString())
+                        .redirectErrorStream(true)
+                        .start();
+                String out = new String(p.getInputStream().readAllBytes());
+                assertEquals(0, p.waitFor(), shader.getKey() + " (" + set + "): " + out);
             }
         } finally {
             try (var files = Files.list(dir)) {

@@ -290,6 +290,10 @@ public final class SkGfxAgent {
             if (name.equals("glLoadMatrixf") && desc.equals("(Ljava/nio/FloatBuffer;)V")) return "loadMatrixf";
             if (name.equals("glMultMatrixf") && desc.equals("(Ljava/nio/FloatBuffer;)V")) return "multMatrixf";
             if (name.equals("glLoadIdentity") && desc.equals("()V")) return "loadIdentity";
+            if (name.equals("glRotatef") && desc.equals("(FFFF)V")) return "rotatef";
+            if (name.equals("glLightfv") && desc.equals("(IILjava/nio/FloatBuffer;)V")) return "lightfv";
+            if (name.equals("glLightf") && desc.equals("(IIF)V")) return "lightf";
+            if (name.equals("glDepthMask") && desc.equals("(Z)V")) return "depthMask";
         }
         if (hudSplit && owner.equals(GL11)) {
             if (name.equals("glOrtho") && desc.equals("(DDDDDD)V")) return "ortho";

@@ -53,6 +53,16 @@ public class SkGfxHookTest {
     }
 
     @Test
+    public void aRealFrameLeftOverIsOnlyReplacedByANewerRealOne() {
+        double[] burst = {1.0 / 3, 2.0 / 3, 1.0};
+        assertTrue(SkGfxHook.showsLeftover(true, burst), "not dropped for a generated frame");
+        assertTrue(SkGfxHook.showsLeftover(false, burst));
+        assertTrue(SkGfxHook.showsLeftover(false, new double[] {1.0}), "the new frame has a later place");
+        assertFalse(SkGfxHook.showsLeftover(true, new double[] {1.0}));
+        assertFalse(SkGfxHook.showsLeftover(true, new double[0]), "generation just stopped: the new frame is shown");
+    }
+
+    @Test
     public void aResizeDuringTheHudStillRestoresTheSceneState() {
         assertTrue(
                 SkGfxHook.sceneNeedsRestoring(true, false),

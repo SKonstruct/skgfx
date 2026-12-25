@@ -20,21 +20,20 @@ import org.junit.jupiter.api.Test;
  * source fails the build.
  */
 class SkGfxMobileDefaultsTest {
-    private static final Map<String, String> CONSTANTS = Map.of(
-            "FX_AO",
-            "ao",
-            "FX_AO_RADIUS",
-            "aoRadius",
-            "FX_BLOOM",
-            "bloom",
-            "FX_BLOOM_THRESHOLD",
-            "bloomThreshold",
-            "FX_SATURATION",
-            "saturation",
-            "FX_CONTRAST",
-            "contrast",
-            "FX_VIGNETTE",
-            "vignette");
+    private static final Map<String, String> CONSTANTS = Map.ofEntries(
+            Map.entry("FX_AO", "ao"),
+            Map.entry("FX_AO_RADIUS", "aoRadius"),
+            Map.entry("FX_GI", "gi"),
+            Map.entry("FX_SHADOWS", "shadows"),
+            Map.entry("FX_SHADOW_LENGTH", "shadowLength"),
+            Map.entry("FX_LAMPS", "lamps"),
+            Map.entry("FX_LAMP_GLOW", "lampGlow"),
+            Map.entry("FX_RELIEF", "relief"),
+            Map.entry("FX_BLOOM", "bloom"),
+            Map.entry("FX_BLOOM_THRESHOLD", "bloomThreshold"),
+            Map.entry("FX_SATURATION", "saturation"),
+            Map.entry("FX_CONTRAST", "contrast"),
+            Map.entry("FX_VIGNETTE", "vignette"));
 
     @Test
     void theMobileConstantsAreTheSchemasDefaults() throws IOException {
