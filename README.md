@@ -1,7 +1,7 @@
 # skgfx
 
 Graphics enhancements for Spiral Knights, shared by the SKonstruct launchers: render scale, contrast-adaptive
-sharpening, a sharp HUD layer, an FPS counter, shader effects and (experimental, desktop only) frame generation.
+sharpening, a sharp HUD layer, an FPS counter, experimental shader effects and (experimental, desktop only) frame generation.
 
 | Effects off | Effects on |
 | --- | --- |
@@ -112,7 +112,7 @@ With no properties set the agent does nothing visible except the FPS counter.
 | `skgfx.fg.async` | `true` (default)/`false` | Present the later frames from the game's own GL calls while it works on its next frame, so generating does not hold the game back. `false`, or `skgfx.fg.swapinterval0=false`, waits inside the swap instead, only as long as the frame rate without generation leaves room. |
 | `skgfx.fg.target` | fps, default 0 | Adaptive mode: the frame rate to reach; 0 means the screen's refresh rate, at most 3 generated frames per real one. Cut back, or switched off for a while, where it makes real frames more than 5% longer or uneven: in practice it runs where the game has time to spare, such as under a frame cap. |
 | `skgfx.fg.swapinterval0` | `true` (default)/`false` | Whether frame generation forces `glfwSwapInterval(0)`. |
-| `skgfx.fx` | `true`/`false` | Post-processing of the 3D scene: lighting, glow, haze, colour grading and edge smoothing from the scene's depth, drawn before the HUD so the HUD is never touched. Reads the projection, lights and rotations the game itself passes to OpenGL, so it needs no game classes. Implies `skgfx.hudsplit`. |
+| `skgfx.fx` | `true`/`false` | Post-processing of the 3D scene (experimental): lighting, glow, haze, colour grading and edge smoothing from the scene's depth, drawn before the HUD so the HUD is never touched. Reads the projection, lights and rotations the game itself passes to OpenGL, so it needs no game classes. Implies `skgfx.hudsplit`. |
 | `skgfx.fx.quality` | `low`, `medium`, `high`, `ultra`, or 0 to 3 | How rich the effects are and what they cost the GPU. When unset or unknown, the defaults, which are `high`. |
 | `skgfx.fx.preset` | `balanced` (default), `crisp`, `cinematic`, `ink` | The look, on top of the quality. |
 | `skgfx.fx.<option>` | per option | Overrides one option, also over the preset and the quality. Values are clamped to their range. |
