@@ -1,5 +1,7 @@
 # skgfx
 
+> **Moved.** From 2.0.0 on skgfx is part of [gethooked](https://github.com/SKonstruct/gethooked). This repository is archived.
+
 Graphics enhancements for Spiral Knights, shared by the SKonstruct launchers: render scale, contrast-adaptive
 sharpening, a sharp HUD layer, an FPS counter, experimental shader effects and (experimental, desktop only) frame generation.
 
